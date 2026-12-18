@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>Knattleikr Golf GPS</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="map" aria-label="Satellite golf course map"></div>
+
+      <header class="hud-top">
+        <div class="pill status-pill" id="status-pill">
+          <span class="dot" id="conn-dot" aria-hidden="true"></span>
+          <span id="gps-status">Connecting…</span>
+          <span class="divider">·</span>
+          <span id="tile-status">Tiles: 0</span>
+        </div>
+        <div class="badges" id="mode-badges"></div>
+      </header>
+
+      <aside class="hud-panel" aria-label="Live telemetry">
+        <div class="readout-block">
+          <div class="label">PHASE 1 · LIVE GPS</div>
+          <div class="value-primary" id="acc-readout">-- yd</div>
+          <div class="sublabel" id="coords-readout">Waiting for fix…</div>
+        </div>
+        <div class="readout-row">
+          <div class="metric">
+            <span class="label">HEADING</span>
+            <span class="metric-val" id="heading-readout">---°</span>
+          </div>
+          <div class="metric">
+            <span class="label">SATS</span>
+            <span class="metric-val" id="sats-readout">--</span>
+          </div>
+        </div>
+        <div class="sim-banner hidden" id="sim-hint">
+          Tap anywhere on the map to teleport simulated cart
+        </div>
+      </aside>
+
+      <nav class="hud-controls" aria-label="Map controls">
+        <button class="ctrl-btn" id="btn-zoom-in" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+        <button class="ctrl-btn" id="btn-zoom-out" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+        <button class="ctrl-btn ctrl-text active" id="btn-follow" type="button" title="Follow cart">FOLLOW</button>
+        <button class="ctrl-btn ctrl-text" id="btn-north" type="button" title="Reset north up">N ↑</button>
+        <button class="ctrl-btn ctrl-text hidden" id="btn-sim-move" type="button" title="Toggle click-to-teleport GPS">
+          SIM MOVE
+        </button>
+      </nav>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

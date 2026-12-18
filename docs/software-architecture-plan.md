@@ -229,6 +229,7 @@ Each phase produces a runnable, testable deliverable on a normal laptop before m
    * Map vector overlays: green outline, hole centerline, yardage arcs (`100/150/200 yd`), and tee-to-green auto-rotation.
 3. **Phase 3 — Offline Sync, Resilience & Responsive HUD**
    * Bounding-box tile pre-fetcher (zoom 14–19) with offline-mode verification (disconnect laptop Wi-Fi and verify full round playback).
+   * Local `.mbtiles` tile source loader + import guide for **public-domain Texas TxGIO (DataHub) 6-inch (15 cm) GeoTIFF aerial imagery** so a single home course can run with razor-sharp, permanent offline imagery and zero external tile dependencies.
    * Manual green/tee pin override editor for courses with incomplete OSM data.
    * Responsive HUD tested across multiple simulated screen sizes/ratios (7" 16:9, 10.1" 16:10, 10.4" 4:3, portrait/landscape) and high-contrast sunlight theme.
 4. **Phase 4 — Raspberry Pi 5 Provisioning & Hardware Integration**

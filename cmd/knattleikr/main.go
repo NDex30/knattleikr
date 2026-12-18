@@ -1,0 +1,99 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/NDex30/knattleikr/internal/api"
+	"github.com/NDex30/knattleikr/internal/gps"
+	"github.com/NDex30/knattleikr/internal/tiles"
+	"github.com/NDex30/knattleikr/web"
+)
+
+func main() {
+	var (
+		addr    = flag.String("addr", ":8080", "HTTP listen address")
+		dataDir = flag.String("data-dir", "./data", "directory for SQLite caches and course data")
+		gpsMode = flag.String("gps", "sim", "GPS provider mode: sim")
+		simLat     = flag.Float64("sim-lat", gps.DefaultSimLat, "initial simulated GPS latitude")
+		simLon     = flag.Float64("sim-lon", gps.DefaultSimLon, "initial simulated GPS longitude")
+		tileSource = flag.String("tile-source", "esri", "default satellite tile source: esri (z19) or usgs (z16)")
+		offline    = flag.Bool("offline", false, "disable upstream tile fetches (cache-only mode)")
+		webDir     = flag.String("web-dir", "", "optional directory to serve frontend from disk instead of embedded bundle")
+	)
+	flag.Parse()
+
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	var provider gps.Provider
+	switch *gpsMode {
+	case "sim":
+		provider = gps.NewSimProvider(*simLat, *simLon)
+	default:
+		logger.Error("unsupported gps mode in phase 1", "mode", *gpsMode)
+		os.Exit(1)
+	}
+
+	tileDBPath := filepath.Join(*dataDir, "tiles.db")
+	tileProxy, err := tiles.NewProxy(tileDBPath, tiles.DefaultSources(), *offline)
+	if err != nil {
+		logger.Error("failed to open tile proxy", "path", tileDBPath, "err", err)
+		os.Exit(1)
+	}
+	defer tileProxy.Close()
+
+	if _, ok := tileProxy.Source(*tileSource); !ok {
+		logger.Error("unknown tile source", "source", *tileSource)
+		os.Exit(1)
+	}
+
+	var staticFS fs.FS
+	if *webDir != "" {
+		staticFS = os.DirFS(*webDir)
+		logger.Info("serving frontend from disk", "dir", *webDir)
+	} else {
+		staticFS, err = web.DistFS()
+		if err != nil {
+			logger.Error("failed to load embedded frontend", "err", err)
+			os.Exit(1)
+		}
+	}
+
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           api.NewServer(provider, tileProxy, *tileSource, staticFS, logger),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		logger.Info("knattleikr server listening",
+			"addr", *addr,
+			"gps", provider.Mode(),
+			"tileSource", *tileSource,
+			"offline", *offline,
+			"tileDB", tileDBPath,
+		)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("server exited unexpectedly", "err", err)
+			stop()
+		}
+	}()
+
+	<-ctx.Done()
+	logger.Info("shutting down knattleikr server")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+}

@@ -32,3 +32,14 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Project build & runtime artifacts
+bin/
+data/
+*.db
+*.db-shm
+*.db-wal
+*.mbtiles
+web/node_modules/
+web/dist/
+
