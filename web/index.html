@@ -13,45 +13,131 @@
       <div id="map" aria-label="Satellite golf course map"></div>
 
       <header class="hud-top">
-        <div class="pill status-pill" id="status-pill">
-          <span class="dot" id="conn-dot" aria-hidden="true"></span>
-          <span id="gps-status">Connecting…</span>
-          <span class="divider">·</span>
-          <span id="tile-status">Tiles: 0</span>
+        <div class="hud-top-left">
+          <div class="pill status-pill" id="status-pill">
+            <span class="dot" id="conn-dot" aria-hidden="true"></span>
+            <span id="gps-status">Connecting…</span>
+            <span class="divider">·</span>
+            <span id="tile-status">Cached: 0</span>
+          </div>
+          <div class="badges" id="mode-badges"></div>
         </div>
-        <div class="badges" id="mode-badges"></div>
+
+        <div class="hud-top-right">
+          <div class="hole-bar hidden" id="hole-bar">
+            <button class="hole-nav-btn" id="btn-hole-prev" type="button" aria-label="Previous hole">◀</button>
+            <button class="hole-pill-btn" id="btn-hole-picker" type="button" title="Choose hole">
+              <span class="hole-num" id="hole-num-label">HOLE 1</span>
+              <span class="hole-par" id="hole-par-label">PAR 4</span>
+            </button>
+            <button class="hole-nav-btn" id="btn-hole-next" type="button" aria-label="Next hole">▶</button>
+          </div>
+          <button class="pill action-pill" id="btn-courses" type="button">COURSES</button>
+        </div>
       </header>
 
-      <aside class="hud-panel" aria-label="Live telemetry">
-        <div class="readout-block">
-          <div class="label">PHASE 1 · LIVE GPS</div>
+      <aside class="hud-panel" aria-label="Yardage HUD">
+        <div id="yardage-view" class="hidden">
+          <div class="course-title" id="course-name-label">--</div>
+          <div class="yardage-stack">
+            <div class="yard-row secondary" id="row-back">
+              <span class="yard-tag">BACK</span>
+              <span class="yard-val" id="yard-back">--</span>
+            </div>
+            <div class="yard-row primary">
+              <span class="yard-tag">MID</span>
+              <span class="yard-val" id="yard-center">--</span>
+            </div>
+            <div class="yard-row secondary" id="row-front">
+              <span class="yard-tag">FRONT</span>
+              <span class="yard-val" id="yard-front">--</span>
+            </div>
+          </div>
+          <div class="layup-card hidden" id="layup-card">
+            <div class="layup-col">
+              <span class="label">TO TARGET</span>
+              <span class="layup-val" id="layup-to-pin">-- yd</span>
+            </div>
+            <div class="layup-col">
+              <span class="label">TO GREEN</span>
+              <span class="layup-val accent" id="layup-to-green">-- yd</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="no-course-view">
+          <div class="label">NO COURSE LOADED</div>
           <div class="value-primary" id="acc-readout">-- yd</div>
-          <div class="sublabel" id="coords-readout">Waiting for fix…</div>
+          <div class="sublabel" id="coords-readout">Waiting for GPS…</div>
+          <button class="primary-cta" id="btn-find-course-cta" type="button">Find Nearby Course</button>
         </div>
-        <div class="readout-row">
-          <div class="metric">
-            <span class="label">HEADING</span>
-            <span class="metric-val" id="heading-readout">---°</span>
-          </div>
-          <div class="metric">
-            <span class="label">SATS</span>
-            <span class="metric-val" id="sats-readout">--</span>
-          </div>
-        </div>
+
         <div class="sim-banner hidden" id="sim-hint">
-          Tap anywhere on the map to teleport simulated cart
+          SIM MOVE ON · Tap map to move cart
         </div>
       </aside>
 
       <nav class="hud-controls" aria-label="Map controls">
         <button class="ctrl-btn" id="btn-zoom-in" type="button" title="Zoom in" aria-label="Zoom in">+</button>
         <button class="ctrl-btn" id="btn-zoom-out" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+        <button class="ctrl-btn ctrl-text hidden" id="btn-frame-hole" type="button" title="Orient tee-to-green">
+          HOLE ↑
+        </button>
         <button class="ctrl-btn ctrl-text active" id="btn-follow" type="button" title="Follow cart">FOLLOW</button>
         <button class="ctrl-btn ctrl-text" id="btn-north" type="button" title="Reset north up">N ↑</button>
+        <button class="ctrl-btn ctrl-text hidden" id="btn-clear-pin" type="button" title="Clear tap-to-measure pin">
+          CLEAR
+        </button>
+        <button class="ctrl-btn ctrl-text hidden" id="btn-jump-tee" type="button" title="Move simulated cart to hole tee">
+          TO TEE
+        </button>
         <button class="ctrl-btn ctrl-text hidden" id="btn-sim-move" type="button" title="Toggle click-to-teleport GPS">
           SIM MOVE
         </button>
       </nav>
+
+      <!-- Hole Picker Popover -->
+      <div class="modal-backdrop hidden" id="hole-modal">
+        <div class="modal-card modal-compact">
+          <div class="modal-header">
+            <h2>Select Hole</h2>
+            <button class="icon-close" id="btn-close-hole-modal" type="button" aria-label="Close">✕</button>
+          </div>
+          <div class="hole-grid" id="hole-grid"></div>
+        </div>
+      </div>
+
+      <!-- Courses Drawer / Modal -->
+      <div class="modal-backdrop hidden" id="courses-modal">
+        <div class="modal-card">
+          <div class="modal-header">
+            <h2>Golf Courses</h2>
+            <button class="icon-close" id="btn-close-courses" type="button" aria-label="Close">✕</button>
+          </div>
+
+          <section class="modal-section">
+            <div class="section-label">SAVED COURSES (OFFLINE)</div>
+            <div class="course-list" id="saved-courses-list"></div>
+          </section>
+
+          <section class="modal-section">
+            <div class="section-header-row">
+              <span class="section-label">OPENSTREETMAP COURSES</span>
+            </div>
+            <div class="search-row">
+              <input
+                class="search-input"
+                id="input-course-query"
+                type="search"
+                placeholder="Course name (or leave blank for map area)"
+              />
+              <button class="secondary-cta" id="btn-search-osm" type="button">Search</button>
+            </div>
+            <div class="modal-status hidden" id="osm-status"></div>
+            <div class="course-list" id="nearby-courses-list"></div>
+          </section>
+        </div>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

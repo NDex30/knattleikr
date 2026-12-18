@@ -1,6 +1,16 @@
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./styles.css";
+import {
+  LatLon,
+  METERS_TO_YARDS,
+  YARDS_TO_METERS,
+  bearingDeg,
+  circleRing,
+  destinationPoint,
+  distanceYards,
+  midpoint,
+} from "./geo";
 
 interface GPSFix {
   timestamp: string;
@@ -14,11 +24,32 @@ interface GPSFix {
   simulated: boolean;
 }
 
+interface GreenYardage {
+  frontYards?: number;
+  centerYards: number;
+  backYards?: number;
+  hasFrontBack: boolean;
+  frontPoint?: LatLon;
+  centerPoint: LatLon;
+  backPoint?: LatLon;
+}
+
+interface PlayState {
+  courseId: string;
+  courseName: string;
+  holeNumber: number;
+  par?: number;
+  holeCount: number;
+  teeToGreenBearing: number;
+  yardage: GreenYardage;
+}
+
 interface StreamMessage {
   type: string;
   mode: string;
   offline: boolean;
   fix: GPSFix;
+  play?: PlayState;
 }
 
 interface TileSourceInfo {
@@ -36,31 +67,57 @@ interface HealthResponse {
   fix: GPSFix;
 }
 
-const METERS_TO_YARDS = 1.0936133;
+interface Green {
+  center: LatLon;
+  polygon?: LatLon[];
+}
 
-const connDot = document.getElementById("conn-dot")!;
-const gpsStatusEl = document.getElementById("gps-status")!;
-const tileStatusEl = document.getElementById("tile-status")!;
-const badgesEl = document.getElementById("mode-badges")!;
-const accReadoutEl = document.getElementById("acc-readout")!;
-const coordsReadoutEl = document.getElementById("coords-readout")!;
-const headingReadoutEl = document.getElementById("heading-readout")!;
-const satsReadoutEl = document.getElementById("sats-readout")!;
-const simHintEl = document.getElementById("sim-hint")!;
-const mapContainer = document.getElementById("map")!;
+interface Hole {
+  number: number;
+  par?: number;
+  handicap?: number;
+  tee: LatLon;
+  green: Green;
+  centerline?: LatLon[];
+}
 
-const btnZoomIn = document.getElementById("btn-zoom-in")!;
-const btnZoomOut = document.getElementById("btn-zoom-out")!;
-const btnFollow = document.getElementById("btn-follow")!;
-const btnNorth = document.getElementById("btn-north")!;
-const btnSimMove = document.getElementById("btn-sim-move")!;
+interface Hazard {
+  kind: "bunker" | "water";
+  center: LatLon;
+  polygon?: LatLon[];
+}
 
-let followCart = true;
-let simMoveEnabled = false;
-let isSimMode = false;
-let hasCenteredOnce = false;
-let latestFix: GPSFix | null = null;
-let mapLoaded = false;
+interface Course {
+  id: string;
+  name: string;
+  center: LatLon;
+  holes: Hole[];
+  hazards?: Hazard[];
+}
+
+interface CourseSummary {
+  id: string;
+  name: string;
+  center: LatLon;
+  holeCount: number;
+}
+
+interface BBox {
+  minLat: number;
+  minLon: number;
+  maxLat: number;
+  maxLon: number;
+}
+
+interface OSMCandidate {
+  id: string;
+  osmType: string;
+  osmId: number;
+  name: string;
+  center: LatLon;
+  bbox?: BBox;
+  distanceM: number;
+}
 
 const DEFAULT_TILE_SOURCE: TileSourceInfo = {
   name: "esri",
@@ -68,13 +125,96 @@ const DEFAULT_TILE_SOURCE: TileSourceInfo = {
   attribution: "Esri World Imagery",
 };
 
+const LAYUP_ARCS_YARDS = [100, 150, 200];
+
+// DOM references
+const connDot = document.getElementById("conn-dot")!;
+const gpsStatusEl = document.getElementById("gps-status")!;
+const tileStatusEl = document.getElementById("tile-status")!;
+const badgesEl = document.getElementById("mode-badges")!;
+const holeBarEl = document.getElementById("hole-bar")!;
+const holeNumLabel = document.getElementById("hole-num-label")!;
+const holeParLabel = document.getElementById("hole-par-label")!;
+const yardageViewEl = document.getElementById("yardage-view")!;
+const noCourseViewEl = document.getElementById("no-course-view")!;
+const courseNameLabel = document.getElementById("course-name-label")!;
+const rowBackEl = document.getElementById("row-back")!;
+const rowFrontEl = document.getElementById("row-front")!;
+const yardBackEl = document.getElementById("yard-back")!;
+const yardCenterEl = document.getElementById("yard-center")!;
+const yardFrontEl = document.getElementById("yard-front")!;
+const layupCardEl = document.getElementById("layup-card")!;
+const layupToPinEl = document.getElementById("layup-to-pin")!;
+const layupToGreenEl = document.getElementById("layup-to-green")!;
+const accReadoutEl = document.getElementById("acc-readout")!;
+const coordsReadoutEl = document.getElementById("coords-readout")!;
+const simHintEl = document.getElementById("sim-hint")!;
+const mapContainer = document.getElementById("map")!;
+
+const btnCourses = document.getElementById("btn-courses")!;
+const btnFindCourseCta = document.getElementById("btn-find-course-cta")!;
+const btnHolePrev = document.getElementById("btn-hole-prev")!;
+const btnHoleNext = document.getElementById("btn-hole-next")!;
+const btnHolePicker = document.getElementById("btn-hole-picker")!;
+const btnZoomIn = document.getElementById("btn-zoom-in")!;
+const btnZoomOut = document.getElementById("btn-zoom-out")!;
+const btnFrameHole = document.getElementById("btn-frame-hole")!;
+const btnFollow = document.getElementById("btn-follow")!;
+const btnNorth = document.getElementById("btn-north")!;
+const btnClearPin = document.getElementById("btn-clear-pin")!;
+const btnJumpTee = document.getElementById("btn-jump-tee")!;
+const btnSimMove = document.getElementById("btn-sim-move")!;
+
+const holeModal = document.getElementById("hole-modal")!;
+const holeGrid = document.getElementById("hole-grid")!;
+const btnCloseHoleModal = document.getElementById("btn-close-hole-modal")!;
+
+const coursesModal = document.getElementById("courses-modal")!;
+const btnCloseCourses = document.getElementById("btn-close-courses")!;
+const savedCoursesList = document.getElementById("saved-courses-list")!;
+const nearbyCoursesList = document.getElementById("nearby-courses-list")!;
+const inputCourseQuery = document.getElementById("input-course-query") as HTMLInputElement;
+const btnSearchOsm = document.getElementById("btn-search-osm")!;
+const osmStatusEl = document.getElementById("osm-status")!;
+
 let map: maplibregl.Map;
+let mapLoaded = false;
+let followCart = true;
+let simMoveEnabled = false;
+let isSimMode = false;
+let isOffline = false;
+let hasCenteredOnce = false;
+
+let latestFix: GPSFix | null = null;
+let latestPlay: PlayState | null = null;
+let activeCourse: Course | null = null;
+let renderedHoleNum: number | null = null;
+
+// Tap-to-measure layup pin & floating markers
+let measurePin: LatLon | null = null;
+let toPinMarker: maplibregl.Marker | null = null;
+let toGreenMarker: maplibregl.Marker | null = null;
+let arcLabelMarkers: maplibregl.Marker[] = [];
+
+function emptyFC(): GeoJSON.FeatureCollection {
+  return { type: "FeatureCollection", features: [] };
+}
 
 async function fetchHealth(): Promise<HealthResponse | null> {
   try {
     const resp = await fetch("/api/v1/health");
     if (!resp.ok) return null;
     return (await resp.json()) as HealthResponse;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchActiveCourse(): Promise<Course | null> {
+  try {
+    const resp = await fetch("/api/v1/courses/active");
+    if (resp.status === 204 || !resp.ok) return null;
+    return (await resp.json()) as Course;
   } catch {
     return null;
   }
@@ -111,9 +251,149 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
 
   map.on("load", () => {
     mapLoaded = true;
-    map.addSource("cart-position", {
-      type: "geojson",
-      data: emptyFeatureCollection(),
+
+    map.addSource("course-hazards", { type: "geojson", data: emptyFC() });
+    map.addSource("hole-arcs", { type: "geojson", data: emptyFC() });
+    map.addSource("hole-centerline", { type: "geojson", data: emptyFC() });
+    map.addSource("active-green", { type: "geojson", data: emptyFC() });
+    map.addSource("green-fmb-points", { type: "geojson", data: emptyFC() });
+    map.addSource("measure-lines", { type: "geojson", data: emptyFC() });
+    map.addSource("cart-position", { type: "geojson", data: emptyFC() });
+
+    map.addLayer({
+      id: "hazards-bunker-fill",
+      type: "fill",
+      source: "course-hazards",
+      filter: ["==", ["get", "kind"], "bunker"],
+      paint: {
+        "fill-color": "#f5d78e",
+        "fill-opacity": 0.25,
+      },
+    });
+    map.addLayer({
+      id: "hazards-bunker-line",
+      type: "line",
+      source: "course-hazards",
+      filter: ["==", ["get", "kind"], "bunker"],
+      paint: {
+        "line-color": "rgba(245, 215, 142, 0.75)",
+        "line-width": 1.5,
+      },
+    });
+    map.addLayer({
+      id: "hazards-water-fill",
+      type: "fill",
+      source: "course-hazards",
+      filter: ["==", ["get", "kind"], "water"],
+      paint: {
+        "fill-color": "#38bdf8",
+        "fill-opacity": 0.28,
+      },
+    });
+    map.addLayer({
+      id: "hazards-water-line",
+      type: "line",
+      source: "course-hazards",
+      filter: ["==", ["get", "kind"], "water"],
+      paint: {
+        "line-color": "rgba(56, 189, 248, 0.85)",
+        "line-width": 1.5,
+      },
+    });
+
+    map.addLayer({
+      id: "hole-arcs-line",
+      type: "line",
+      source: "hole-arcs",
+      paint: {
+        "line-color": "rgba(255, 255, 255, 0.55)",
+        "line-width": 1.5,
+        "line-dasharray": [4, 4],
+      },
+    });
+
+    map.addLayer({
+      id: "hole-centerline-line",
+      type: "line",
+      source: "hole-centerline",
+      paint: {
+        "line-color": "rgba(255, 255, 255, 0.7)",
+        "line-width": 2,
+        "line-dasharray": [3, 3],
+      },
+    });
+
+    map.addLayer({
+      id: "active-green-fill",
+      type: "fill",
+      source: "active-green",
+      paint: {
+        "fill-color": "#32d74b",
+        "fill-opacity": 0.28,
+      },
+    });
+    map.addLayer({
+      id: "active-green-outline",
+      type: "line",
+      source: "active-green",
+      paint: {
+        "line-color": "#ffffff",
+        "line-width": 2.5,
+      },
+    });
+
+    map.addLayer({
+      id: "green-fmb-dots",
+      type: "circle",
+      source: "green-fmb-points",
+      paint: {
+        "circle-radius": ["match", ["get", "role"], "center", 6, 4.5],
+        "circle-color": [
+          "match",
+          ["get", "role"],
+          "center",
+          "#ffd60a",
+          "front",
+          "#32d74b",
+          "#ff6b6b",
+        ],
+        "circle-stroke-color": "#0b1116",
+        "circle-stroke-width": 2,
+      },
+    });
+
+    map.addLayer({
+      id: "measure-segment-cart",
+      type: "line",
+      source: "measure-lines",
+      filter: ["==", ["get", "leg"], "to-pin"],
+      paint: {
+        "line-color": "#ffffff",
+        "line-width": 3,
+      },
+    });
+    map.addLayer({
+      id: "measure-segment-green",
+      type: "line",
+      source: "measure-lines",
+      filter: ["==", ["get", "leg"], "to-green"],
+      paint: {
+        "line-color": "#32d74b",
+        "line-width": 3,
+        "line-dasharray": [3, 2],
+      },
+    });
+    map.addLayer({
+      id: "measure-target-dot",
+      type: "circle",
+      source: "measure-lines",
+      filter: ["==", ["get", "leg"], "target"],
+      paint: {
+        "circle-radius": 8,
+        "circle-color": "#ffd60a",
+        "circle-stroke-color": "#0b1116",
+        "circle-stroke-width": 2.5,
+      },
     });
 
     map.addLayer({
@@ -121,31 +401,35 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
       type: "circle",
       source: "cart-position",
       paint: {
-        "circle-radius": 22,
-        "circle-color": "rgba(56, 189, 248, 0.25)",
-        "circle-stroke-color": "rgba(56, 189, 248, 0.7)",
+        "circle-radius": 20,
+        "circle-color": "rgba(56, 189, 248, 0.24)",
+        "circle-stroke-color": "rgba(56, 189, 248, 0.72)",
         "circle-stroke-width": 2,
       },
     });
-
     map.addLayer({
       id: "cart-dot",
       type: "circle",
       source: "cart-position",
       paint: {
-        "circle-radius": 8,
+        "circle-radius": 7.5,
         "circle-color": "#38bdf8",
         "circle-stroke-color": "#ffffff",
-        "circle-stroke-width": 3,
+        "circle-stroke-width": 2.5,
       },
     });
 
+    if (activeCourse) {
+      renderCourseOverlays();
+    }
     if (latestFix) {
       updateCartMarker(latestFix);
     }
+    if (latestPlay) {
+      renderActiveHoleOverlays(latestPlay);
+    }
   });
 
-  // Pause auto-follow if the user drags the map manually.
   map.on("dragstart", () => {
     if (followCart) {
       followCart = false;
@@ -153,51 +437,318 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
     }
   });
 
-  // Interactive click-to-teleport GPS simulator.
   map.on("click", async (e) => {
-    if (!isSimMode || !simMoveEnabled) return;
-    try {
-      const resp = await fetch("/api/v1/dev/sim-fix", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          lat: e.lngLat.lat,
-          lon: e.lngLat.lng,
-        }),
-      });
-      if (!resp.ok) {
-        console.error("sim-fix rejected", resp.status);
+    const clicked: LatLon = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+    if (isSimMode && simMoveEnabled) {
+      try {
+        await fetch("/api/v1/dev/sim-fix", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(clicked),
+        });
+      } catch (err) {
+        console.error("sim-fix request failed", err);
       }
-    } catch (err) {
-      console.error("sim-fix request failed", err);
+      return;
     }
+
+    // Tap-to-measure layup pin when not in SIM MOVE mode.
+    measurePin = clicked;
+    btnClearPin.classList.remove("hidden");
+    renderMeasureOverlay();
   });
 }
 
-btnZoomIn.addEventListener("click", () => map?.zoomIn({ duration: 200 }));
-btnZoomOut.addEventListener("click", () => map?.zoomOut({ duration: 200 }));
+function getActiveHole(): Hole | null {
+  if (!activeCourse || !latestPlay) return null;
+  return activeCourse.holes.find((h) => h.number === latestPlay!.holeNumber) ?? null;
+}
 
-btnFollow.addEventListener("click", () => {
-  followCart = !followCart;
-  btnFollow.classList.toggle("active", followCart);
-  if (followCart && latestFix && map) {
-    map.easeTo({ center: [latestFix.lon, latestFix.lat], duration: 350 });
+function renderCourseOverlays() {
+  if (!mapLoaded) return;
+  const hazardsSrc = map.getSource("course-hazards") as maplibregl.GeoJSONSource | undefined;
+  if (!hazardsSrc) return;
+
+  if (!activeCourse || !activeCourse.hazards?.length) {
+    hazardsSrc.setData(emptyFC());
+    return;
   }
-});
 
-btnNorth.addEventListener("click", () => {
-  map?.easeTo({ bearing: 0, pitch: 0, duration: 250 });
-});
+  const features: GeoJSON.Feature[] = [];
+  for (const hz of activeCourse.hazards) {
+    if (!hz.polygon || hz.polygon.length < 3) continue;
+    const ring = hz.polygon.map((p) => [p.lon, p.lat]);
+    ring.push([hz.polygon[0].lon, hz.polygon[0].lat]);
+    features.push({
+      type: "Feature",
+      geometry: { type: "Polygon", coordinates: [ring] },
+      properties: { kind: hz.kind },
+    });
+  }
+  hazardsSrc.setData({ type: "FeatureCollection", features });
+}
 
-btnSimMove.addEventListener("click", () => {
-  simMoveEnabled = !simMoveEnabled;
-  btnSimMove.classList.toggle("sim-active", simMoveEnabled);
-  simHintEl.classList.toggle("hidden", !simMoveEnabled);
-  mapContainer.classList.toggle("sim-crosshair", simMoveEnabled);
-});
+function clearArcLabels() {
+  for (const m of arcLabelMarkers) m.remove();
+  arcLabelMarkers = [];
+}
 
-function emptyFeatureCollection(): GeoJSON.FeatureCollection {
-  return { type: "FeatureCollection", features: [] };
+function renderActiveHoleOverlays(play: PlayState | null) {
+  if (!mapLoaded) return;
+  const greenSrc = map.getSource("active-green") as maplibregl.GeoJSONSource | undefined;
+  const lineSrc = map.getSource("hole-centerline") as maplibregl.GeoJSONSource | undefined;
+  const arcsSrc = map.getSource("hole-arcs") as maplibregl.GeoJSONSource | undefined;
+  const fmbSrc = map.getSource("green-fmb-points") as maplibregl.GeoJSONSource | undefined;
+  if (!greenSrc || !lineSrc || !arcsSrc || !fmbSrc) return;
+
+  if (!play) {
+    greenSrc.setData(emptyFC());
+    lineSrc.setData(emptyFC());
+    arcsSrc.setData(emptyFC());
+    fmbSrc.setData(emptyFC());
+    clearArcLabels();
+    renderedHoleNum = null;
+    return;
+  }
+
+  // Update dynamic F / M / B markers on every telemetry tick (rotates with player approach!).
+  const fmbFeatures: GeoJSON.Feature[] = [
+    {
+      type: "Feature",
+      geometry: {
+        type: "Point",
+        coordinates: [play.yardage.centerPoint.lon, play.yardage.centerPoint.lat],
+      },
+      properties: { role: "center" },
+    },
+  ];
+  if (play.yardage.hasFrontBack && play.yardage.frontPoint && play.yardage.backPoint) {
+    fmbFeatures.push(
+      {
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: [play.yardage.frontPoint.lon, play.yardage.frontPoint.lat],
+        },
+        properties: { role: "front" },
+      },
+      {
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: [play.yardage.backPoint.lon, play.yardage.backPoint.lat],
+        },
+        properties: { role: "back" },
+      }
+    );
+  }
+  fmbSrc.setData({ type: "FeatureCollection", features: fmbFeatures });
+
+  // Only rebuild static hole geometry (green polygon, centerline, 100/150/200 arcs) when hole changes.
+  if (renderedHoleNum === play.holeNumber) {
+    return;
+  }
+  renderedHoleNum = play.holeNumber;
+
+  const hole = getActiveHole();
+  if (!hole) return;
+
+  // Green polygon
+  if (hole.green.polygon && hole.green.polygon.length >= 3) {
+    const ring = hole.green.polygon.map((p) => [p.lon, p.lat]);
+    ring.push([hole.green.polygon[0].lon, hole.green.polygon[0].lat]);
+    greenSrc.setData({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: [ring] },
+          properties: {},
+        },
+      ],
+    });
+  } else {
+    greenSrc.setData(emptyFC());
+  }
+
+  // Hole centerline
+  if (hole.centerline && hole.centerline.length >= 2) {
+    lineSrc.setData({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: {
+            type: "LineString",
+            coordinates: hole.centerline.map((p) => [p.lon, p.lat]),
+          },
+          properties: {},
+        },
+      ],
+    });
+  } else {
+    lineSrc.setData({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [hole.tee.lon, hole.tee.lat],
+              [hole.green.center.lon, hole.green.center.lat],
+            ],
+          },
+          properties: {},
+        },
+      ],
+    });
+  }
+
+  // Concentric 100 / 150 / 200 yd arcs around green + approach-side labels
+  const holeLengthYds = distanceYards(hole.tee, hole.green.center);
+  const greenToTeeBearing = bearingDeg(hole.green.center, hole.tee);
+  const arcFeatures: GeoJSON.Feature[] = [];
+  clearArcLabels();
+
+  for (const yds of LAYUP_ARCS_YARDS) {
+    if (yds >= holeLengthYds + 25) continue;
+    arcFeatures.push({
+      type: "Feature",
+      geometry: {
+        type: "LineString",
+        coordinates: circleRing(hole.green.center, yds),
+      },
+      properties: { yards: yds },
+    });
+
+    const labelPt = destinationPoint(hole.green.center, greenToTeeBearing, yds * YARDS_TO_METERS);
+    const el = document.createElement("div");
+    el.className = "map-yard-badge arc-label";
+    el.textContent = `${yds}`;
+    arcLabelMarkers.push(
+      new maplibregl.Marker({ element: el, anchor: "center" })
+        .setLngLat([labelPt.lon, labelPt.lat])
+        .addTo(map)
+    );
+  }
+  arcsSrc.setData({ type: "FeatureCollection", features: arcFeatures });
+}
+
+function clearMeasureOverlay() {
+  measurePin = null;
+  btnClearPin.classList.add("hidden");
+  layupCardEl.classList.add("hidden");
+  toPinMarker?.remove();
+  toPinMarker = null;
+  toGreenMarker?.remove();
+  toGreenMarker = null;
+  if (mapLoaded) {
+    const src = map.getSource("measure-lines") as maplibregl.GeoJSONSource | undefined;
+    src?.setData(emptyFC());
+  }
+}
+
+function renderMeasureOverlay() {
+  if (!mapLoaded || !measurePin || !latestFix) return;
+  const src = map.getSource("measure-lines") as maplibregl.GeoJSONSource | undefined;
+  if (!src) return;
+
+  const cart: LatLon = { lat: latestFix.lat, lon: latestFix.lon };
+  const toPinYds = Math.round(distanceYards(cart, measurePin));
+
+  const features: GeoJSON.Feature[] = [
+    {
+      type: "Feature",
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [cart.lon, cart.lat],
+          [measurePin.lon, measurePin.lat],
+        ],
+      },
+      properties: { leg: "to-pin" },
+    },
+    {
+      type: "Feature",
+      geometry: {
+        type: "Point",
+        coordinates: [measurePin.lon, measurePin.lat],
+      },
+      properties: { leg: "target" },
+    },
+  ];
+
+  toPinMarker?.remove();
+  const pinEl = document.createElement("div");
+  pinEl.className = "map-yard-badge";
+  pinEl.textContent = `${toPinYds} yd`;
+  toPinMarker = new maplibregl.Marker({ element: pinEl, anchor: "center" })
+    .setLngLat(midpoint(cart, measurePin))
+    .addTo(map);
+
+  layupToPinEl.textContent = `${toPinYds} yd`;
+
+  toGreenMarker?.remove();
+  toGreenMarker = null;
+
+  if (latestPlay) {
+    const greenPt = latestPlay.yardage.centerPoint;
+    const toGreenYds = Math.round(distanceYards(measurePin, greenPt));
+    features.push({
+      type: "Feature",
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [measurePin.lon, measurePin.lat],
+          [greenPt.lon, greenPt.lat],
+        ],
+      },
+      properties: { leg: "to-green" },
+    });
+
+    const grnEl = document.createElement("div");
+    grnEl.className = "map-yard-badge to-green";
+    grnEl.textContent = `${toGreenYds} yd`;
+    toGreenMarker = new maplibregl.Marker({ element: grnEl, anchor: "center" })
+      .setLngLat(midpoint(measurePin, greenPt))
+      .addTo(map);
+
+    layupToGreenEl.textContent = `${toGreenYds} yd`;
+    layupCardEl.classList.remove("hidden");
+  } else {
+    layupToGreenEl.textContent = "--";
+  }
+
+  src.setData({ type: "FeatureCollection", features });
+}
+
+function frameActiveHole(rotateTeeToGreen = true) {
+  const hole = getActiveHole();
+  if (!hole || !map) return;
+
+  const anchorA = hole.tee;
+  const anchorB = hole.green.center;
+  const bounds = new maplibregl.LngLatBounds();
+  bounds.extend([anchorA.lon, anchorA.lat]);
+  bounds.extend([anchorB.lon, anchorB.lat]);
+  if (latestFix && distanceYards(latestFix, anchorB) < 700) {
+    bounds.extend([latestFix.lon, latestFix.lat]);
+  }
+  if (hole.green.polygon) {
+    for (const p of hole.green.polygon) bounds.extend([p.lon, p.lat]);
+  }
+
+  const bearing = rotateTeeToGreen ? bearingDeg(anchorA, anchorB) : 0;
+  followCart = false;
+  btnFollow.classList.remove("active");
+
+  map.fitBounds(bounds, {
+    bearing,
+    padding: { top: 95, bottom: 95, left: 110, right: 100 },
+    maxZoom: 18.2,
+    duration: 500,
+  });
 }
 
 function updateCartMarker(fix: GPSFix) {
@@ -226,7 +777,7 @@ function renderBadges(mode: string, offline: boolean) {
   if (mode === "sim") {
     const b = document.createElement("span");
     b.className = "badge sim";
-    b.textContent = "SIM GPS";
+    b.textContent = "SIM";
     badgesEl.appendChild(b);
   }
   if (offline) {
@@ -237,33 +788,339 @@ function renderBadges(mode: string, offline: boolean) {
   }
 }
 
-function handleTelemetry(msg: StreamMessage) {
-  const prev = latestFix;
+async function handleTelemetry(msg: StreamMessage) {
+  const prevFix = latestFix;
+  const prevCourseId = latestPlay?.courseId ?? null;
+  const prevHoleNum = latestPlay?.holeNumber ?? null;
+
   latestFix = msg.fix;
+  latestPlay = msg.play ?? null;
   isSimMode = msg.mode === "sim";
+  isOffline = msg.offline;
 
   btnSimMove.classList.toggle("hidden", !isSimMode);
+  btnJumpTee.classList.toggle("hidden", !(isSimMode && latestPlay));
   renderBadges(msg.mode, msg.offline);
 
   const accYds = (msg.fix.accuracyM * METERS_TO_YARDS).toFixed(1);
-  const fixLabel = msg.fix.fixMode >= 3 ? "3D FIX" : msg.fix.fixMode === 2 ? "2D FIX" : "NO FIX";
-
+  const fixLabel = msg.fix.fixMode >= 3 ? "3D" : msg.fix.fixMode === 2 ? "2D" : "NO FIX";
   gpsStatusEl.textContent = `${fixLabel} · ±${accYds} yd`;
   accReadoutEl.textContent = `±${accYds} yd`;
   coordsReadoutEl.textContent = `${msg.fix.lat.toFixed(5)}, ${msg.fix.lon.toFixed(5)}`;
-  headingReadoutEl.textContent = `${Math.round(msg.fix.headingDeg)}°`;
-  satsReadoutEl.textContent = String(msg.fix.satellites);
+
+  // Sync full course geometry if the active course changed on the backend.
+  if (latestPlay && latestPlay.courseId !== activeCourse?.id) {
+    activeCourse = await fetchActiveCourse();
+    renderedHoleNum = null;
+    renderCourseOverlays();
+  } else if (!latestPlay && activeCourse) {
+    activeCourse = null;
+    renderCourseOverlays();
+  }
+
+  // Update HUD views
+  if (latestPlay) {
+    holeBarEl.classList.remove("hidden");
+    btnFrameHole.classList.remove("hidden");
+    yardageViewEl.classList.remove("hidden");
+    noCourseViewEl.classList.add("hidden");
+
+    courseNameLabel.textContent = latestPlay.courseName;
+    holeNumLabel.textContent = `HOLE ${latestPlay.holeNumber}`;
+    holeParLabel.textContent = latestPlay.par ? `PAR ${latestPlay.par}` : "";
+
+    yardCenterEl.textContent = String(latestPlay.yardage.centerYards);
+    if (latestPlay.yardage.hasFrontBack) {
+      rowBackEl.classList.remove("hidden");
+      rowFrontEl.classList.remove("hidden");
+      yardBackEl.textContent = String(latestPlay.yardage.backYards ?? "--");
+      yardFrontEl.textContent = String(latestPlay.yardage.frontYards ?? "--");
+    } else {
+      rowBackEl.classList.add("hidden");
+      rowFrontEl.classList.add("hidden");
+    }
+
+    renderActiveHoleOverlays(latestPlay);
+
+    if (prevCourseId !== latestPlay.courseId || prevHoleNum !== latestPlay.holeNumber) {
+      clearMeasureOverlay();
+      if (activeCourse) {
+        frameActiveHole(true);
+      }
+    }
+  } else {
+    holeBarEl.classList.add("hidden");
+    btnFrameHole.classList.add("hidden");
+    yardageViewEl.classList.add("hidden");
+    noCourseViewEl.classList.remove("hidden");
+    renderActiveHoleOverlays(null);
+  }
 
   updateCartMarker(msg.fix);
+  if (measurePin) {
+    renderMeasureOverlay();
+  }
 
-  const moved = !prev || prev.lat !== msg.fix.lat || prev.lon !== msg.fix.lon;
+  const moved = !prevFix || prevFix.lat !== msg.fix.lat || prevFix.lon !== msg.fix.lon;
   if (!hasCenteredOnce) {
     hasCenteredOnce = true;
-    map.jumpTo({ center: [msg.fix.lon, msg.fix.lat], zoom: 16.5 });
+    if (latestPlay && activeCourse) {
+      frameActiveHole(true);
+    } else {
+      map.jumpTo({ center: [msg.fix.lon, msg.fix.lat], zoom: 16.5 });
+    }
   } else if (followCart && moved) {
     map.easeTo({ center: [msg.fix.lon, msg.fix.lat], duration: 300 });
   }
 }
+
+async function selectHole(holeNum: number, jumpToTee = false) {
+  try {
+    await fetch("/api/v1/session/hole", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hole: holeNum, jumpToTee }),
+    });
+  } catch (err) {
+    console.error("selectHole failed", err);
+  }
+}
+
+function stepHole(delta: number) {
+  if (!activeCourse || !latestPlay || activeCourse.holes.length === 0) return;
+  const idx = activeCourse.holes.findIndex((h) => h.number === latestPlay!.holeNumber);
+  if (idx < 0) return;
+  const nextIdx = (idx + delta + activeCourse.holes.length) % activeCourse.holes.length;
+  void selectHole(activeCourse.holes[nextIdx].number, isSimMode);
+}
+
+function openHolePicker() {
+  if (!activeCourse || !latestPlay) return;
+  holeGrid.innerHTML = "";
+  for (const h of activeCourse.holes) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "hole-grid-btn" + (h.number === latestPlay.holeNumber ? " active" : "");
+    btn.innerHTML = `${h.number}<span>${h.par ? `PAR ${h.par}` : "HOLE"}</span>`;
+    btn.addEventListener("click", () => {
+      holeModal.classList.add("hidden");
+      void selectHole(h.number, isSimMode);
+    });
+    holeGrid.appendChild(btn);
+  }
+  holeModal.classList.remove("hidden");
+}
+
+async function refreshSavedCourses() {
+  savedCoursesList.innerHTML = `<div class="empty-note">Loading…</div>`;
+  try {
+    const resp = await fetch("/api/v1/courses");
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const list = (await resp.json()) as CourseSummary[];
+    if (list.length === 0) {
+      savedCoursesList.innerHTML = `<div class="empty-note">No courses saved yet. Search OpenStreetMap below to import your home course.</div>`;
+      return;
+    }
+
+    savedCoursesList.innerHTML = "";
+    for (const c of list) {
+      const row = document.createElement("div");
+      row.className = "course-item";
+      row.innerHTML = `
+        <div class="course-item-info">
+          <div class="course-item-name">${escapeHtml(c.name)}</div>
+          <div class="course-item-meta">${c.holeCount} holes</div>
+        </div>
+        <div class="course-item-actions">
+          <button class="item-btn" data-play type="button">${latestPlay?.courseId === c.id ? "ACTIVE" : "PLAY"}</button>
+          <button class="item-btn danger" data-del type="button">DEL</button>
+        </div>`;
+
+      row.querySelector("[data-play]")!.addEventListener("click", async () => {
+        const res = await fetch("/api/v1/session/course", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ courseId: c.id, jumpToTee: isSimMode }),
+        });
+        if (res.ok) {
+          activeCourse = (await res.json()) as Course;
+          renderedHoleNum = null;
+          renderCourseOverlays();
+          coursesModal.classList.add("hidden");
+        }
+      });
+
+      row.querySelector("[data-del]")!.addEventListener("click", async () => {
+        await fetch(`/api/v1/courses/${encodeURIComponent(c.id)}`, { method: "DELETE" });
+        await refreshSavedCourses();
+      });
+
+      savedCoursesList.appendChild(row);
+    }
+  } catch (err) {
+    savedCoursesList.innerHTML = `<div class="empty-note">Failed to load saved courses: ${escapeHtml(String(err))}</div>`;
+  }
+}
+
+async function searchNearbyOSM() {
+  if (isOffline) {
+    osmStatusEl.textContent = "Offline mode active — reconnect to search OpenStreetMap.";
+    osmStatusEl.classList.remove("hidden");
+    return;
+  }
+
+  const center = map.getCenter();
+  const q = inputCourseQuery.value.trim();
+  osmStatusEl.textContent = q
+    ? `Searching OpenStreetMap for "${q}"…`
+    : "Searching OpenStreetMap near map center…";
+  osmStatusEl.classList.remove("hidden");
+  nearbyCoursesList.innerHTML = "";
+
+  try {
+    const params = new URLSearchParams({
+      lat: center.lat.toFixed(5),
+      lon: center.lng.toFixed(5),
+      radius: "25000",
+    });
+    if (q) params.set("q", q);
+    const resp = await fetch(`/api/v1/courses/nearby?${params.toString()}`);
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(txt || `HTTP ${resp.status}`);
+    }
+    const candidates = (await resp.json()) as OSMCandidate[];
+    if (candidates.length === 0) {
+      osmStatusEl.textContent = "No golf courses found within 15 km. Pan the map to your course and search again.";
+      return;
+    }
+
+    osmStatusEl.textContent = `Found ${candidates.length} nearby course${candidates.length === 1 ? "" : "s"}:`;
+    for (const c of candidates.slice(0, 12)) {
+      const miles = (c.distanceM / 1609.344).toFixed(1);
+      const row = document.createElement("div");
+      row.className = "course-item";
+      row.innerHTML = `
+        <div class="course-item-info">
+          <div class="course-item-name">${escapeHtml(c.name)}</div>
+          <div class="course-item-meta">${miles} mi from map center</div>
+        </div>
+        <div class="course-item-actions">
+          <button class="item-btn" type="button">IMPORT</button>
+        </div>`;
+
+      const btn = row.querySelector("button")!;
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "IMPORTING…";
+        osmStatusEl.textContent = `Importing ${c.name} from OpenStreetMap…`;
+        try {
+          const impResp = await fetch("/api/v1/courses/import", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              osmType: c.osmType,
+              osmId: c.osmId,
+              name: c.name,
+              bbox: c.bbox,
+              jumpToTee: isSimMode,
+            }),
+          });
+          if (!impResp.ok) {
+            throw new Error(await impResp.text());
+          }
+          activeCourse = (await impResp.json()) as Course;
+          renderedHoleNum = null;
+          renderCourseOverlays();
+          coursesModal.classList.add("hidden");
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = "RETRY";
+          osmStatusEl.textContent = `Import failed: ${String(err)}`;
+        }
+      });
+
+      nearbyCoursesList.appendChild(row);
+    }
+  } catch (err) {
+    osmStatusEl.textContent = `Search failed: ${String(err)}`;
+  }
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case "&": return "&amp;";
+      case "<": return "&lt;";
+      case ">": return "&gt;";
+      case '"': return "&quot;";
+      default: return "&#39;";
+    }
+  });
+}
+
+// Wire controls
+btnZoomIn.addEventListener("click", () => map?.zoomIn({ duration: 200 }));
+btnZoomOut.addEventListener("click", () => map?.zoomOut({ duration: 200 }));
+btnFrameHole.addEventListener("click", () => frameActiveHole(true));
+
+btnFollow.addEventListener("click", () => {
+  followCart = !followCart;
+  btnFollow.classList.toggle("active", followCart);
+  if (followCart && latestFix && map) {
+    map.easeTo({ center: [latestFix.lon, latestFix.lat], duration: 350 });
+  }
+});
+
+btnNorth.addEventListener("click", () => {
+  map?.easeTo({ bearing: 0, pitch: 0, duration: 250 });
+});
+
+btnClearPin.addEventListener("click", clearMeasureOverlay);
+
+btnJumpTee.addEventListener("click", () => {
+  if (latestPlay) {
+    void selectHole(latestPlay.holeNumber, true);
+  }
+});
+
+btnSimMove.addEventListener("click", () => {
+  simMoveEnabled = !simMoveEnabled;
+  btnSimMove.classList.toggle("sim-active", simMoveEnabled);
+  simHintEl.classList.toggle("hidden", !simMoveEnabled);
+  mapContainer.classList.toggle("sim-crosshair", simMoveEnabled);
+});
+
+btnHolePrev.addEventListener("click", () => stepHole(-1));
+btnHoleNext.addEventListener("click", () => stepHole(1));
+btnHolePicker.addEventListener("click", openHolePicker);
+btnCloseHoleModal.addEventListener("click", () => holeModal.classList.add("hidden"));
+
+const openCoursesModal = () => {
+  coursesModal.classList.remove("hidden");
+  void refreshSavedCourses();
+};
+btnCourses.addEventListener("click", openCoursesModal);
+btnFindCourseCta.addEventListener("click", () => {
+  openCoursesModal();
+  void searchNearbyOSM();
+});
+btnCloseCourses.addEventListener("click", () => coursesModal.classList.add("hidden"));
+btnSearchOsm.addEventListener("click", () => void searchNearbyOSM());
+inputCourseQuery.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    void searchNearbyOSM();
+  }
+});
+
+// Close modals on backdrop tap
+holeModal.addEventListener("click", (e) => {
+  if (e.target === holeModal) holeModal.classList.add("hidden");
+});
+coursesModal.addEventListener("click", (e) => {
+  if (e.target === coursesModal) coursesModal.classList.add("hidden");
+});
 
 function connectStream() {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -277,7 +1134,7 @@ function connectStream() {
     try {
       const msg = JSON.parse(event.data) as StreamMessage;
       if (msg.type === "telemetry") {
-        handleTelemetry(msg);
+        void handleTelemetry(msg);
       }
     } catch (err) {
       console.error("bad telemetry frame", err);
@@ -298,7 +1155,7 @@ async function pollHealth() {
 }
 
 async function bootstrap() {
-  const health = await fetchHealth();
+  const [health, existingCourse] = await Promise.all([fetchHealth(), fetchActiveCourse()]);
   const tileSource = health?.tileSource?.name ? health.tileSource : DEFAULT_TILE_SOURCE;
   const center: [number, number] = health?.fix
     ? [health.fix.lon, health.fix.lat]
@@ -306,6 +1163,7 @@ async function bootstrap() {
   if (health) {
     tileStatusEl.textContent = `Cached: ${health.cachedTiles}`;
   }
+  activeCourse = existingCourse;
 
   initMap(tileSource, center);
   connectStream();

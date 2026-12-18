@@ -14,20 +14,23 @@ import (
 	"time"
 
 	"github.com/NDex30/knattleikr/internal/api"
+	"github.com/NDex30/knattleikr/internal/golf"
 	"github.com/NDex30/knattleikr/internal/gps"
+	"github.com/NDex30/knattleikr/internal/osm"
+	"github.com/NDex30/knattleikr/internal/store"
 	"github.com/NDex30/knattleikr/internal/tiles"
 	"github.com/NDex30/knattleikr/web"
 )
 
 func main() {
 	var (
-		addr    = flag.String("addr", ":8080", "HTTP listen address")
-		dataDir = flag.String("data-dir", "./data", "directory for SQLite caches and course data")
-		gpsMode = flag.String("gps", "sim", "GPS provider mode: sim")
+		addr       = flag.String("addr", ":8080", "HTTP listen address")
+		dataDir    = flag.String("data-dir", "./data", "directory for SQLite caches and course data")
+		gpsMode    = flag.String("gps", "sim", "GPS provider mode: sim")
 		simLat     = flag.Float64("sim-lat", gps.DefaultSimLat, "initial simulated GPS latitude")
 		simLon     = flag.Float64("sim-lon", gps.DefaultSimLon, "initial simulated GPS longitude")
 		tileSource = flag.String("tile-source", "esri", "default satellite tile source: esri (z19) or usgs (z16)")
-		offline    = flag.Bool("offline", false, "disable upstream tile fetches (cache-only mode)")
+		offline    = flag.Bool("offline", false, "disable upstream tile and OSM fetches (cache-only mode)")
 		webDir     = flag.String("web-dir", "", "optional directory to serve frontend from disk instead of embedded bundle")
 	)
 	flag.Parse()
@@ -39,7 +42,7 @@ func main() {
 	case "sim":
 		provider = gps.NewSimProvider(*simLat, *simLon)
 	default:
-		logger.Error("unsupported gps mode in phase 1", "mode", *gpsMode)
+		logger.Error("unsupported gps mode", "mode", *gpsMode)
 		os.Exit(1)
 	}
 
@@ -56,6 +59,24 @@ func main() {
 		os.Exit(1)
 	}
 
+	courseDBPath := filepath.Join(*dataDir, "knattleikr.db")
+	courseStore, err := store.Open(courseDBPath)
+	if err != nil {
+		logger.Error("failed to open course store", "path", courseDBPath, "err", err)
+		os.Exit(1)
+	}
+	defer courseStore.Close()
+
+	session := golf.NewSession()
+	// Auto-load the most recently used cached course on boot for immediate play.
+	if cached, err := courseStore.ListCourses(context.Background()); err == nil && len(cached) > 0 {
+		if latestCourse, err := courseStore.GetCourse(context.Background(), cached[0].ID); err == nil {
+			fix := provider.Latest()
+			session.SetCourse(latestCourse, golf.Point{Lat: fix.Lat, Lon: fix.Lon})
+			logger.Info("auto-loaded cached course", "course", latestCourse.Name, "holes", len(latestCourse.Holes))
+		}
+	}
+
 	var staticFS fs.FS
 	if *webDir != "" {
 		staticFS = os.DirFS(*webDir)
@@ -68,9 +89,10 @@ func main() {
 		}
 	}
 
+	osmClient := osm.NewClient("", "")
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           api.NewServer(provider, tileProxy, *tileSource, staticFS, logger),
+		Handler:           api.NewServer(provider, tileProxy, courseStore, osmClient, session, *tileSource, staticFS, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -84,6 +106,7 @@ func main() {
 			"tileSource", *tileSource,
 			"offline", *offline,
 			"tileDB", tileDBPath,
+			"courseDB", courseDBPath,
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("server exited unexpectedly", "err", err)

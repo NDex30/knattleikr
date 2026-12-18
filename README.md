@@ -14,7 +14,12 @@ Requirements: Go 1.24+ and Node 20+.
 make run
 ```
 
-Open `http://localhost:8080` in your browser. Click **SIM MOVE** in the bottom-right controls, then click anywhere on the satellite map to teleport the simulated cart and verify live WebSocket telemetry updates.
+Open `http://localhost:8080` in your browser:
+
+1. Click **Find Nearby Course** (or **COURSES → Search Map Area**) to discover and import any real golf course from OpenStreetMap (pan the map anywhere first to find your home course).
+2. Use **◀ / ▶** (or tap the hole badge) to step through holes, and **HOLE ↑** to rotate the map tee-to-green.
+3. Tap anywhere on the satellite map to measure a **Cart → Target / Target → Green** layup split.
+4. Click **SIM MOVE** in the bottom-right controls, then click anywhere on the map to teleport the simulated cart and watch dynamic **Front / Mid / Back** yardages recalculate live.
 
 ### Useful Flags
 

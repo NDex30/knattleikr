@@ -8,23 +8,33 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
+	"github.com/NDex30/knattleikr/internal/golf"
 	"github.com/NDex30/knattleikr/internal/gps"
+	"github.com/NDex30/knattleikr/internal/osm"
+	"github.com/NDex30/knattleikr/internal/store"
 	"github.com/NDex30/knattleikr/internal/tiles"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
 
-// Server wires HTTP REST, tile proxy, WebSocket stream, and static frontend routes.
+// Server wires HTTP REST, tile proxy, course/session management, WebSocket stream, and static frontend routes.
 type Server struct {
 	gps           gps.Provider
 	sim           *gps.SimProvider // non-nil only when running in sim mode
 	tiles         *tiles.Proxy
+	courses       *store.CourseStore
+	osm           *osm.Client
+	session       *golf.Session
 	defaultSource tiles.Source
 	webFS         fs.FS
 	logger        *slog.Logger
 	handler       http.Handler
+
+	notifyMu sync.Mutex
+	notifyCh chan struct{} // closed and replaced whenever session state changes
 }
 
 type TileSourceInfo struct {
@@ -34,10 +44,11 @@ type TileSourceInfo struct {
 }
 
 type StreamMessage struct {
-	Type    string  `json:"type"`
-	Mode    string  `json:"mode"`
-	Offline bool    `json:"offline"`
-	Fix     gps.Fix `json:"fix"`
+	Type    string          `json:"type"`
+	Mode    string          `json:"mode"`
+	Offline bool            `json:"offline"`
+	Fix     gps.Fix         `json:"fix"`
+	Play    *golf.PlayState `json:"play,omitempty"`
 }
 
 type HealthResponse struct {
@@ -56,9 +67,39 @@ type SimFixRequest struct {
 	SpeedMps   float64  `json:"speedMps,omitempty"`
 }
 
-func NewServer(provider gps.Provider, tileProxy *tiles.Proxy, defaultTileSource string, webFS fs.FS, logger *slog.Logger) *Server {
+type ImportCourseRequest struct {
+	OSMType   string     `json:"osmType"`
+	OSMID     int64      `json:"osmId"`
+	Name      string     `json:"name,omitempty"`
+	BBox      *golf.BBox `json:"bbox,omitempty"`
+	JumpToTee bool       `json:"jumpToTee"`
+}
+
+type SelectCourseRequest struct {
+	CourseID  string `json:"courseId"`
+	JumpToTee bool   `json:"jumpToTee"`
+}
+
+type SelectHoleRequest struct {
+	Hole      int  `json:"hole"`
+	JumpToTee bool `json:"jumpToTee"`
+}
+
+func NewServer(
+	provider gps.Provider,
+	tileProxy *tiles.Proxy,
+	courseStore *store.CourseStore,
+	osmClient *osm.Client,
+	session *golf.Session,
+	defaultTileSource string,
+	webFS fs.FS,
+	logger *slog.Logger,
+) *Server {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if session == nil {
+		session = golf.NewSession()
 	}
 	sim, _ := provider.(*gps.SimProvider)
 
@@ -71,9 +112,13 @@ func NewServer(provider gps.Provider, tileProxy *tiles.Proxy, defaultTileSource 
 		gps:           provider,
 		sim:           sim,
 		tiles:         tileProxy,
+		courses:       courseStore,
+		osm:           osmClient,
+		session:       session,
 		defaultSource: src,
 		webFS:         webFS,
 		logger:        logger,
+		notifyCh:      make(chan struct{}),
 	}
 
 	mux := http.NewServeMux()
@@ -81,6 +126,16 @@ func NewServer(provider gps.Provider, tileProxy *tiles.Proxy, defaultTileSource 
 	mux.HandleFunc("GET /api/v1/tiles/{source}/{z}/{x}/{y}", s.handleTile)
 	mux.HandleFunc("GET /api/v1/stream", s.handleStream)
 	mux.HandleFunc("POST /api/v1/dev/sim-fix", s.handleSimFix)
+
+	mux.HandleFunc("GET /api/v1/courses", s.handleListCourses)
+	mux.HandleFunc("GET /api/v1/courses/nearby", s.handleNearbyCourses)
+	mux.HandleFunc("POST /api/v1/courses/import", s.handleImportCourse)
+	mux.HandleFunc("GET /api/v1/courses/active", s.handleActiveCourse)
+	mux.HandleFunc("DELETE /api/v1/courses/{id}", s.handleDeleteCourse)
+
+	mux.HandleFunc("POST /api/v1/session/course", s.handleSelectCourse)
+	mux.HandleFunc("POST /api/v1/session/hole", s.handleSelectHole)
+
 	if webFS != nil {
 		mux.Handle("GET /", http.FileServer(http.FS(webFS)))
 	}
@@ -91,6 +146,20 @@ func NewServer(provider gps.Provider, tileProxy *tiles.Proxy, defaultTileSource 
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
+}
+
+func (s *Server) broadcastSessionChange() {
+	s.notifyMu.Lock()
+	close(s.notifyCh)
+	s.notifyCh = make(chan struct{})
+	s.notifyMu.Unlock()
+}
+
+func (s *Server) sessionNotifyChan() <-chan struct{} {
+	s.notifyMu.Lock()
+	ch := s.notifyCh
+	s.notifyMu.Unlock()
+	return ch
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -170,8 +239,22 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	writeFix := func(fix gps.Fix) error {
+		play := s.session.Evaluate(golf.Point{Lat: fix.Lat, Lon: fix.Lon})
+		writeCtx, writeCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer writeCancel()
+		return wsjson.Write(writeCtx, conn, StreamMessage{
+			Type:    "telemetry",
+			Mode:    s.gps.Mode(),
+			Offline: s.tiles.Offline(),
+			Fix:     fix,
+			Play:    play,
+		})
+	}
+
 	fixes := s.gps.Subscribe(ctx)
 	for {
+		sessionCh := s.sessionNotifyChan()
 		select {
 		case <-ctx.Done():
 			_ = conn.Close(websocket.StatusNormalClosure, "")
@@ -180,15 +263,11 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			writeCtx, writeCancel := context.WithTimeout(ctx, 5*time.Second)
-			err := wsjson.Write(writeCtx, conn, StreamMessage{
-				Type:    "telemetry",
-				Mode:    s.gps.Mode(),
-				Offline: s.tiles.Offline(),
-				Fix:     fix,
-			})
-			writeCancel()
-			if err != nil {
+			if err := writeFix(fix); err != nil {
+				return
+			}
+		case <-sessionCh:
+			if err := writeFix(s.gps.Latest()); err != nil {
 				return
 			}
 		}
@@ -213,6 +292,191 @@ func (s *Server) handleSimFix(w http.ResponseWriter, r *http.Request) {
 
 	fix := s.sim.SetFix(req.Lat, req.Lon, req.HeadingDeg, req.SpeedMps)
 	writeJSON(w, http.StatusOK, fix)
+}
+
+func (s *Server) handleListCourses(w http.ResponseWriter, r *http.Request) {
+	if s.courses == nil {
+		writeJSON(w, http.StatusOK, []golf.CourseSummary{})
+		return
+	}
+	list, err := s.courses.ListCourses(r.Context())
+	if err != nil {
+		s.logger.Error("list courses", "err", err)
+		http.Error(w, "failed to list courses", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleNearbyCourses(w http.ResponseWriter, r *http.Request) {
+	if s.osm == nil {
+		http.Error(w, "osm client unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if s.tiles.Offline() {
+		http.Error(w, "cannot search OpenStreetMap in offline mode", http.StatusServiceUnavailable)
+		return
+	}
+
+	fix := s.gps.Latest()
+	lat, lon := fix.Lat, fix.Lon
+	if v := r.URL.Query().Get("lat"); v != "" {
+		parsed, err := strconv.ParseFloat(v, 64)
+		if err != nil || parsed < -90 || parsed > 90 {
+			http.Error(w, "invalid lat", http.StatusBadRequest)
+			return
+		}
+		lat = parsed
+	}
+	if v := r.URL.Query().Get("lon"); v != "" {
+		parsed, err := strconv.ParseFloat(v, 64)
+		if err != nil || parsed < -180 || parsed > 180 {
+			http.Error(w, "invalid lon", http.StatusBadRequest)
+			return
+		}
+		lon = parsed
+	}
+
+	radiusM := 20000
+	if v := r.URL.Query().Get("radius"); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
+			radiusM = parsed
+		}
+	}
+	query := r.URL.Query().Get("q")
+
+	candidates, err := s.osm.SearchNearby(r.Context(), lat, lon, radiusM, query)
+	if err != nil {
+		s.logger.Warn("osm nearby search failed", "lat", lat, "lon", lon, "err", err)
+		http.Error(w, "nearby course search failed: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, candidates)
+}
+
+func (s *Server) handleImportCourse(w http.ResponseWriter, r *http.Request) {
+	if s.osm == nil || s.courses == nil {
+		http.Error(w, "course import unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if s.tiles.Offline() {
+		http.Error(w, "cannot import from OpenStreetMap in offline mode", http.StatusServiceUnavailable)
+		return
+	}
+
+	var req ImportCourseRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		http.Error(w, "invalid json payload", http.StatusBadRequest)
+		return
+	}
+
+	course, err := s.osm.ImportCourse(r.Context(), req.OSMType, req.OSMID, req.Name, req.BBox)
+	if err != nil {
+		s.logger.Warn("osm import failed", "type", req.OSMType, "id", req.OSMID, "err", err)
+		http.Error(w, "course import failed: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+
+	if err := s.courses.SaveCourse(r.Context(), course); err != nil {
+		s.logger.Error("save imported course", "id", course.ID, "err", err)
+		http.Error(w, "failed to save course", http.StatusInternalServerError)
+		return
+	}
+
+	fix := s.gps.Latest()
+	activeHole := s.session.SetCourse(course, golf.Point{Lat: fix.Lat, Lon: fix.Lon})
+	if req.JumpToTee && s.sim != nil && activeHole != nil {
+		bearing := golf.BearingDeg(activeHole.Tee, activeHole.Green.Center)
+		s.sim.SetFix(activeHole.Tee.Lat, activeHole.Tee.Lon, &bearing, 0)
+	}
+	s.broadcastSessionChange()
+
+	writeJSON(w, http.StatusOK, course)
+}
+
+func (s *Server) handleActiveCourse(w http.ResponseWriter, r *http.Request) {
+	course := s.session.ActiveCourse()
+	if course == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, http.StatusOK, course)
+}
+
+func (s *Server) handleDeleteCourse(w http.ResponseWriter, r *http.Request) {
+	if s.courses == nil {
+		http.Error(w, "course store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.courses.DeleteCourse(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "course not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to delete course", http.StatusInternalServerError)
+		return
+	}
+	if active := s.session.ActiveCourse(); active != nil && active.ID == id {
+		s.session.ClearCourse()
+		s.broadcastSessionChange()
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleSelectCourse(w http.ResponseWriter, r *http.Request) {
+	if s.courses == nil {
+		http.Error(w, "course store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var req SelectCourseRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		http.Error(w, "invalid json payload", http.StatusBadRequest)
+		return
+	}
+
+	course, err := s.courses.GetCourse(r.Context(), req.CourseID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "course not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to load course", http.StatusInternalServerError)
+		return
+	}
+
+	fix := s.gps.Latest()
+	activeHole := s.session.SetCourse(course, golf.Point{Lat: fix.Lat, Lon: fix.Lon})
+	if req.JumpToTee && s.sim != nil && activeHole != nil {
+		bearing := golf.BearingDeg(activeHole.Tee, activeHole.Green.Center)
+		s.sim.SetFix(activeHole.Tee.Lat, activeHole.Tee.Lon, &bearing, 0)
+	}
+	s.broadcastSessionChange()
+
+	writeJSON(w, http.StatusOK, course)
+}
+
+func (s *Server) handleSelectHole(w http.ResponseWriter, r *http.Request) {
+	var req SelectHoleRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		http.Error(w, "invalid json payload", http.StatusBadRequest)
+		return
+	}
+
+	hole, ok := s.session.SelectHole(req.Hole)
+	if !ok {
+		http.Error(w, "hole not found in active course", http.StatusNotFound)
+		return
+	}
+
+	if req.JumpToTee && s.sim != nil {
+		bearing := golf.BearingDeg(hole.Tee, hole.Green.Center)
+		s.sim.SetFix(hole.Tee.Lat, hole.Tee.Lon, &bearing, 0)
+	}
+	s.broadcastSessionChange()
+
+	fix := s.gps.Latest()
+	writeJSON(w, http.StatusOK, s.session.Evaluate(golf.Point{Lat: fix.Lat, Lon: fix.Lon}))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
