@@ -5,6 +5,7 @@ Offline-first golf yardage and course navigation dashboard for a Raspberry Pi 5 
 * [Hardware Spec](docs/ez-go-txt-golf-cart-pi-5-dashboard-spec.md)
 * [Software Architecture Plan](docs/software-architecture-plan.md)
 * [Public-Domain Texas TxGIO 6-Inch Imagery Guide](docs/txgio-imagery-guide.md)
+* [Raspberry Pi 5 Deployment Guide](deploy/pi-setup/README.md)
 
 ## Quick Start (Local Development)
 

@@ -1,0 +1,105 @@
+# Raspberry Pi 5 Deployment Guide (Knattleikr)
+
+This guide sets up **Raspberry Pi OS Lite (64-bit)** as a dedicated, crash-resilient golf cart kiosk with `gpsd`, `cage` + Chromium WebGL, a persistent writable data partition, and read-only root `overlayfs`.
+
+---
+
+## 1. Cross-Compile Binaries on macOS
+
+```bash
+cd /Users/nicholaspoindexter/projects/knattleikr
+make build-pi
+```
+
+This produces two static `linux/arm64` binaries:
+* `bin/knattleikr-linux-arm64` (main server + embedded frontend)
+* `bin/knattleikr-powerd-linux-arm64` (optional GPIO 27 ignition shutdown daemon)
+
+---
+
+## 2. Flash Raspberry Pi OS Lite (64-bit)
+
+1. Use **Raspberry Pi Imager** to flash **Raspberry Pi OS Lite (64-bit, Debian Bookworm/Trixie)** onto a high-endurance microSD card (32 GB+).
+2. In Imager OS Customization:
+   * Enable **SSH**
+   * Set hostname (e.g., `knattleikr.local`) and your admin user/password
+   * Pre-configure your **home Wi-Fi** (and optionally add your iPhone hotspot later via `nmcli`)
+3. Boot the Pi 5 and verify SSH access.
+
+---
+
+## 3. Recommended Split-Partition Storage (Before Enabling Read-Only Root)
+
+To combine **read-only `overlayfs`** crash safety with **persistent offline maps and course edits**, create a small writable data partition mounted at `/var/lib/knattleikr`:
+
+1. Shrink the root `ext4` partition slightly (or reserve ~4–8 GB at the end of the SD card) and format the 3rd partition as `ext4` labeled `KNATTLEIKR_DATA`.
+2. Add an `/etc/fstab` mount using its UUID with `noatime`:
+   ```text
+   LABEL=KNATTLEIKR_DATA  /var/lib/knattleikr  ext4  defaults,noatime,nofail  0  2
+   ```
+3. Mount it (`sudo mount -a`) before running `install.sh`.
+
+*(If you're still bench-testing before finalizing the cart install, you can skip partitioning and leave `overlayfs` disabled until everything is verified.)*
+
+---
+
+## 4. Install Knattleikr & System Services
+
+Copy the repo (or `bin/` + `deploy/`) to the Pi and run the installer:
+
+```bash
+rsync -av --exclude 'web/node_modules' --exclude 'data' ./ pi@knattleikr.local:~/knattleikr/
+ssh pi@knattleikr.local "cd ~/knattleikr && sudo ./deploy/pi-setup/install.sh"
+```
+
+Optionally copy your pre-cached home course (`data/knattleikr.db`), tile cache (`data/tiles.db`), and any **Texas TxGIO 6-inch `.mbtiles`** archive (`data/mbtiles/*.mbtiles`) directly into `/var/lib/knattleikr/`:
+
+```bash
+rsync -av ./data/ pi@knattleikr.local:/var/lib/knattleikr/
+ssh pi@knattleikr.local "sudo chown -R knattleikr:knattleikr /var/lib/knattleikr"
+```
+
+---
+
+## 5. Verify GNSS (`gpsd`) & Optional Phone Hotspot
+
+* **Verify USB GNSS receiver (Columbus V-800 Mark III):**
+  ```bash
+  cgps -s
+  ```
+  *(Without physical GPS hardware—e.g. inside a Debian `arm64` OrbStack VM—you can test the real `gpsd` protocol end-to-end using `gpsfake -c 1 your_track.nmea`.)*
+* **Configure iPhone hotspot auto-connect (`NetworkManager`):**
+  ```bash
+  sudo nmcli dev wifi connect "Your-iPhone-Hotspot" password "your-password"
+  sudo nmcli connection modify "Your-iPhone-Hotspot" connection.autoconnect yes
+  ```
+
+---
+
+## 6. Bench-Test Optional GPIO 27 Safe Shutdown (`knattleikr-powerd`)
+
+Only after wiring the PC817 optocoupler + HELLA 60s delay relay (see [hardware spec](../../docs/ez-go-txt-golf-cart-pi-5-dashboard-spec.md)):
+
+1. Test polarity safely without shutting off the Pi:
+   ```bash
+   sudo /usr/local/bin/knattleikr-powerd -dry-run
+   ```
+2. Turn cart key ON → verify log prints `ignition ON detected; armed for key-off shutdown`.
+3. Turn cart key OFF → verify log prints `DRY RUN: would execute systemctl poweroff now` after 4 seconds. *(If polarity is inverted on your optocoupler board, pass `-active-high=false` in `knattleikr-powerd.service`.)*
+4. Enable permanently:
+   ```bash
+   sudo systemctl enable --now knattleikr-powerd
+   ```
+
+---
+
+## 7. Lock Down Root Filesystem (Final Step)
+
+Once everything boots straight into the fullscreen golf dashboard cleanly:
+
+```bash
+sudo raspi-config
+# Performance Options -> Overlay File System -> Enable overlay FS (keep /boot read-only)
+```
+
+Reboot—the OS root is now immune to sudden power cuts while `/var/lib/knattleikr` stays writable for course updates and pin overrides.

@@ -1,0 +1,21 @@
+[Unit]
+Description=Knattleikr Golf GPS Server
+After=network.target gpsd.service
+Wants=gpsd.service
+
+[Service]
+Type=simple
+User=knattleikr
+Group=knattleikr
+ExecStart=/usr/local/bin/knattleikr \
+  -addr 127.0.0.1:8080 \
+  -gps gpsd \
+  -gpsd-addr 127.0.0.1:2947 \
+  -data-dir /var/lib/knattleikr \
+  -tile-source esri
+Restart=always
+RestartSec=2
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

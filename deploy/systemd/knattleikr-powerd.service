@@ -1,0 +1,18 @@
+[Unit]
+Description=Knattleikr Ignition-Sense Safe Shutdown Daemon (GPIO 27)
+After=multi-user.target
+
+[Service]
+Type=simple
+# Runs as root to invoke `systemctl poweroff` on sustained ignition-off.
+# Set -active-high=false if your PC817 optocoupler wiring pulls GPIO 27 LOW when key is ON.
+ExecStart=/usr/local/bin/knattleikr-powerd \
+  -pin GPIO27 \
+  -active-high=true \
+  -debounce 4s \
+  -require-seen-on=true
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -61,6 +61,12 @@ interface TileSourceInfo {
   localOnly: boolean;
 }
 
+interface ThermalStatus {
+  available: boolean;
+  tempC?: number;
+  level?: "ok" | "warn" | "critical";
+}
+
 interface HealthResponse {
   status: string;
   gpsMode: string;
@@ -68,6 +74,7 @@ interface HealthResponse {
   cachedTiles: number;
   tileSource: TileSourceInfo;
   tileSources: TileSourceInfo[];
+  thermal?: ThermalStatus;
   fix: GPSFix;
 }
 
@@ -226,6 +233,7 @@ let hasCenteredOnce = false;
 
 let availableTileSources: TileSourceInfo[] = [DEFAULT_TILE_SOURCE];
 let activeTileSource: TileSourceInfo = DEFAULT_TILE_SOURCE;
+let latestThermal: ThermalStatus | null = null;
 
 let editMode = false;
 let editTarget: "green" | "tee" = "green";
@@ -1285,6 +1293,14 @@ function renderBadges(mode: string, offline: boolean) {
     b.textContent = "OFFLINE";
     badgesEl.appendChild(b);
   }
+  if (latestThermal?.available && latestThermal.tempC !== undefined) {
+    const b = document.createElement("span");
+    const lvl = latestThermal.level === "critical" ? "offline" : latestThermal.level === "warn" ? "sim" : "";
+    b.className = lvl ? `badge ${lvl}` : "badge";
+    const tempF = Math.round((latestThermal.tempC * 9) / 5 + 32);
+    b.textContent = `${Math.round(latestThermal.tempC)}°C / ${tempF}°F`;
+    badgesEl.appendChild(b);
+  }
 }
 
 async function handleTelemetry(msg: StreamMessage) {
@@ -1872,6 +1888,8 @@ async function pollHealth() {
   if (data.tileSources?.length) {
     availableTileSources = data.tileSources;
   }
+  latestThermal = data.thermal ?? null;
+  renderBadges(isSimMode ? "sim" : "gpsd", isOffline);
 }
 
 async function bootstrap() {

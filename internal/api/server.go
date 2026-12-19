@@ -15,6 +15,7 @@ import (
 	"github.com/NDex30/knattleikr/internal/gps"
 	"github.com/NDex30/knattleikr/internal/osm"
 	"github.com/NDex30/knattleikr/internal/store"
+	"github.com/NDex30/knattleikr/internal/system"
 	"github.com/NDex30/knattleikr/internal/tiles"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -56,13 +57,14 @@ type StreamMessage struct {
 }
 
 type HealthResponse struct {
-	Status      string           `json:"status"`
-	GPSMode     string           `json:"gpsMode"`
-	Offline     bool             `json:"offline"`
-	CachedTiles int64            `json:"cachedTiles"`
-	TileSource  TileSourceInfo   `json:"tileSource"`
-	TileSources []TileSourceInfo `json:"tileSources"`
-	Fix         gps.Fix          `json:"fix"`
+	Status      string               `json:"status"`
+	GPSMode     string               `json:"gpsMode"`
+	Offline     bool                 `json:"offline"`
+	CachedTiles int64                `json:"cachedTiles"`
+	TileSource  TileSourceInfo       `json:"tileSource"`
+	TileSources []TileSourceInfo     `json:"tileSources"`
+	Thermal     system.ThermalStatus `json:"thermal"`
+	Fix         gps.Fix              `json:"fix"`
 }
 
 type PrefetchRequest struct {
@@ -201,6 +203,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		CachedTiles: count,
 		TileSource:  s.effectiveTileSourceInfo(r.Context(), s.defaultSource),
 		TileSources: sourceInfos,
+		Thermal:     system.ReadThermal(""),
 		Fix:         s.gps.Latest(),
 	})
 }
