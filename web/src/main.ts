@@ -54,8 +54,11 @@ interface StreamMessage {
 
 interface TileSourceInfo {
   name: string;
+  label: string;
+  minZoom: number;
   maxZoom: number;
   attribution: string;
+  localOnly: boolean;
 }
 
 interface HealthResponse {
@@ -64,6 +67,7 @@ interface HealthResponse {
   offline: boolean;
   cachedTiles: number;
   tileSource: TileSourceInfo;
+  tileSources: TileSourceInfo[];
   fix: GPSFix;
 }
 
@@ -119,13 +123,30 @@ interface OSMCandidate {
   distanceM: number;
 }
 
+interface PrefetchStatus {
+  courseId: string;
+  source: string;
+  state: "idle" | "running" | "done" | "canceled" | "error";
+  minZoom: number;
+  maxZoom: number;
+  total: number;
+  completed: number;
+  skipped: number;
+  failed: number;
+  error?: string;
+}
+
 const DEFAULT_TILE_SOURCE: TileSourceInfo = {
   name: "esri",
+  label: "Esri World Imagery (z19)",
+  minZoom: 0,
   maxZoom: 19,
   attribution: "Esri World Imagery",
+  localOnly: false,
 };
 
 const LAYUP_ARCS_YARDS = [100, 150, 200];
+const TILE_SOURCE_STORAGE_KEY = "knattleikr.tileSource";
 
 // DOM references
 const connDot = document.getElementById("conn-dot")!;
@@ -151,12 +172,21 @@ const coordsReadoutEl = document.getElementById("coords-readout")!;
 const simHintEl = document.getElementById("sim-hint")!;
 const mapContainer = document.getElementById("map")!;
 
+const editBarEl = document.getElementById("edit-bar")!;
+const editBarTitleEl = document.getElementById("edit-bar-title")!;
+const btnEditGreen = document.getElementById("btn-edit-green")!;
+const btnEditTee = document.getElementById("btn-edit-tee")!;
+const btnEditReset = document.getElementById("btn-edit-reset")!;
+const btnEditDone = document.getElementById("btn-edit-done")!;
+const btnOpenPinEditor = document.getElementById("btn-open-pin-editor")!;
+
 const btnCourses = document.getElementById("btn-courses")!;
 const btnFindCourseCta = document.getElementById("btn-find-course-cta")!;
 const btnHolePrev = document.getElementById("btn-hole-prev")!;
 const btnHoleNext = document.getElementById("btn-hole-next")!;
 const btnHolePicker = document.getElementById("btn-hole-picker")!;
 const btnZoomIn = document.getElementById("btn-zoom-in")!;
+const zoomReadoutEl = document.getElementById("zoom-readout")!;
 const btnZoomOut = document.getElementById("btn-zoom-out")!;
 const btnFrameHole = document.getElementById("btn-frame-hole")!;
 const btnFollow = document.getElementById("btn-follow")!;
@@ -171,6 +201,7 @@ const btnCloseHoleModal = document.getElementById("btn-close-hole-modal")!;
 
 const coursesModal = document.getElementById("courses-modal")!;
 const btnCloseCourses = document.getElementById("btn-close-courses")!;
+const tileSourcesListEl = document.getElementById("tile-sources-list")!;
 const savedCoursesList = document.getElementById("saved-courses-list")!;
 const nearbyCoursesList = document.getElementById("nearby-courses-list")!;
 const inputCourseQuery = document.getElementById("input-course-query") as HTMLInputElement;
@@ -185,10 +216,19 @@ let isSimMode = false;
 let isOffline = false;
 let hasCenteredOnce = false;
 
+let availableTileSources: TileSourceInfo[] = [DEFAULT_TILE_SOURCE];
+let activeTileSource: TileSourceInfo = DEFAULT_TILE_SOURCE;
+
+let editMode = false;
+let editTarget: "green" | "tee" = "green";
+
 let latestFix: GPSFix | null = null;
 let latestPlay: PlayState | null = null;
 let activeCourse: Course | null = null;
-let renderedHoleNum: number | null = null;
+let renderedHoleKey: string | null = null;
+
+// Prefetch polling state per course
+const prefetchTimers = new Map<string, number>();
 
 // Tap-to-measure layup pin & floating markers
 let measurePin: LatLon | null = null;
@@ -221,6 +261,7 @@ async function fetchActiveCourse(): Promise<Course | null> {
 }
 
 function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
+  activeTileSource = tileSource;
   map = new maplibregl.Map({
     container: "map",
     center: initialCenter,
@@ -235,6 +276,7 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
           type: "raster",
           tiles: [`/api/v1/tiles/${tileSource.name}/{z}/{x}/{y}`],
           tileSize: 256,
+          minzoom: tileSource.minZoom,
           maxzoom: tileSource.maxZoom,
           attribution: tileSource.attribution,
         },
@@ -249,6 +291,12 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
     },
   });
 
+  const updateZoomReadout = () => {
+    zoomReadoutEl.textContent = `Z${map.getZoom().toFixed(1)}`;
+  };
+  updateZoomReadout();
+  map.on("zoom", updateZoomReadout);
+
   map.on("load", () => {
     mapLoaded = true;
 
@@ -256,6 +304,7 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
     map.addSource("hole-arcs", { type: "geojson", data: emptyFC() });
     map.addSource("hole-centerline", { type: "geojson", data: emptyFC() });
     map.addSource("active-green", { type: "geojson", data: emptyFC() });
+    map.addSource("hole-tee-point", { type: "geojson", data: emptyFC() });
     map.addSource("green-fmb-points", { type: "geojson", data: emptyFC() });
     map.addSource("measure-lines", { type: "geojson", data: emptyFC() });
     map.addSource("cart-position", { type: "geojson", data: emptyFC() });
@@ -265,40 +314,28 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
       type: "fill",
       source: "course-hazards",
       filter: ["==", ["get", "kind"], "bunker"],
-      paint: {
-        "fill-color": "#f5d78e",
-        "fill-opacity": 0.25,
-      },
+      paint: { "fill-color": "#f5d78e", "fill-opacity": 0.25 },
     });
     map.addLayer({
       id: "hazards-bunker-line",
       type: "line",
       source: "course-hazards",
       filter: ["==", ["get", "kind"], "bunker"],
-      paint: {
-        "line-color": "rgba(245, 215, 142, 0.75)",
-        "line-width": 1.5,
-      },
+      paint: { "line-color": "rgba(245, 215, 142, 0.75)", "line-width": 1.5 },
     });
     map.addLayer({
       id: "hazards-water-fill",
       type: "fill",
       source: "course-hazards",
       filter: ["==", ["get", "kind"], "water"],
-      paint: {
-        "fill-color": "#38bdf8",
-        "fill-opacity": 0.28,
-      },
+      paint: { "fill-color": "#38bdf8", "fill-opacity": 0.28 },
     });
     map.addLayer({
       id: "hazards-water-line",
       type: "line",
       source: "course-hazards",
       filter: ["==", ["get", "kind"], "water"],
-      paint: {
-        "line-color": "rgba(56, 189, 248, 0.85)",
-        "line-width": 1.5,
-      },
+      paint: { "line-color": "rgba(56, 189, 248, 0.85)", "line-width": 1.5 },
     });
 
     map.addLayer({
@@ -327,18 +364,24 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
       id: "active-green-fill",
       type: "fill",
       source: "active-green",
-      paint: {
-        "fill-color": "#32d74b",
-        "fill-opacity": 0.28,
-      },
+      paint: { "fill-color": "#32d74b", "fill-opacity": 0.28 },
     });
     map.addLayer({
       id: "active-green-outline",
       type: "line",
       source: "active-green",
+      paint: { "line-color": "#ffffff", "line-width": 2.5 },
+    });
+
+    map.addLayer({
+      id: "hole-tee-dot",
+      type: "circle",
+      source: "hole-tee-point",
       paint: {
-        "line-color": "#ffffff",
-        "line-width": 2.5,
+        "circle-radius": 5.5,
+        "circle-color": "#ffffff",
+        "circle-stroke-color": "#0b1116",
+        "circle-stroke-width": 2,
       },
     });
 
@@ -367,21 +410,14 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
       type: "line",
       source: "measure-lines",
       filter: ["==", ["get", "leg"], "to-pin"],
-      paint: {
-        "line-color": "#ffffff",
-        "line-width": 3,
-      },
+      paint: { "line-color": "#ffffff", "line-width": 3 },
     });
     map.addLayer({
       id: "measure-segment-green",
       type: "line",
       source: "measure-lines",
       filter: ["==", ["get", "leg"], "to-green"],
-      paint: {
-        "line-color": "#32d74b",
-        "line-width": 3,
-        "line-dasharray": [3, 2],
-      },
+      paint: { "line-color": "#32d74b", "line-width": 3, "line-dasharray": [3, 2] },
     });
     map.addLayer({
       id: "measure-target-dot",
@@ -419,15 +455,9 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
       },
     });
 
-    if (activeCourse) {
-      renderCourseOverlays();
-    }
-    if (latestFix) {
-      updateCartMarker(latestFix);
-    }
-    if (latestPlay) {
-      renderActiveHoleOverlays(latestPlay);
-    }
+    if (activeCourse) renderCourseOverlays();
+    if (latestFix) updateCartMarker(latestFix);
+    if (latestPlay) renderActiveHoleOverlays(latestPlay);
   });
 
   map.on("dragstart", () => {
@@ -439,6 +469,14 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
 
   map.on("click", async (e) => {
     const clicked: LatLon = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+
+    // Priority 1: Pin Override Editor
+    if (editMode && activeCourse && latestPlay) {
+      await savePinOverride(activeCourse.id, latestPlay.holeNumber, editTarget, clicked);
+      return;
+    }
+
+    // Priority 2: Simulated Cart Teleport
     if (isSimMode && simMoveEnabled) {
       try {
         await fetch("/api/v1/dev/sim-fix", {
@@ -452,11 +490,120 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
       return;
     }
 
-    // Tap-to-measure layup pin when not in SIM MOVE mode.
+    // Default: Tap-to-measure layup pin
     measurePin = clicked;
     btnClearPin.classList.remove("hidden");
     renderMeasureOverlay();
   });
+}
+
+function switchTileSource(src: TileSourceInfo) {
+  activeTileSource = src;
+  try {
+    window.localStorage.setItem(TILE_SOURCE_STORAGE_KEY, src.name);
+  } catch {
+    // Ignore storage errors in private contexts.
+  }
+
+  if (map && mapLoaded) {
+    if (map.getLayer("satellite-layer")) {
+      map.removeLayer("satellite-layer");
+    }
+    if (map.getSource("satellite")) {
+      map.removeSource("satellite");
+    }
+    map.addSource("satellite", {
+      type: "raster",
+      tiles: [`/api/v1/tiles/${src.name}/{z}/{x}/{y}`],
+      tileSize: 256,
+      minzoom: src.minZoom,
+      maxzoom: src.maxZoom,
+      attribution: src.attribution,
+    });
+    // Insert below the lowest vector overlay layer so course overlays remain on top.
+    map.addLayer(
+      {
+        id: "satellite-layer",
+        type: "raster",
+        source: "satellite",
+      },
+      "hazards-bunker-fill"
+    );
+  }
+
+  renderTileSourcePills();
+  renderBadges(isSimMode ? "sim" : "gpsd", isOffline);
+}
+
+function setEditMode(enabled: boolean) {
+  editMode = enabled && Boolean(activeCourse && latestPlay);
+  editBarEl.classList.toggle("hidden", !editMode);
+  mapContainer.classList.toggle("edit-crosshair", editMode);
+  if (editMode) {
+    // Pause SIM MOVE so taps edit pins instead of moving the cart.
+    if (simMoveEnabled) {
+      simMoveEnabled = false;
+      btnSimMove.classList.remove("sim-active");
+      simHintEl.classList.add("hidden");
+      mapContainer.classList.remove("sim-crosshair");
+    }
+    updateEditBarTitle();
+  }
+}
+
+function updateEditBarTitle() {
+  const holeNum = latestPlay?.holeNumber ?? 0;
+  const targetName = editTarget === "green" ? "GREEN CENTER" : "TEE BOX";
+  editBarTitleEl.textContent = `HOLE ${holeNum} · Tap map to move ${targetName}`;
+  btnEditGreen.classList.toggle("active", editTarget === "green");
+  btnEditTee.classList.toggle("active", editTarget === "tee");
+}
+
+async function savePinOverride(
+  courseId: string,
+  holeNumber: number,
+  target: "green" | "tee",
+  pt: LatLon
+) {
+  const payload =
+    target === "green"
+      ? { holeNumber, greenCenter: pt }
+      : { holeNumber, tee: pt };
+
+  try {
+    const resp = await fetch(`/api/v1/courses/${encodeURIComponent(courseId)}/overrides`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      console.error("savePinOverride failed", resp.status);
+      return;
+    }
+    activeCourse = (await resp.json()) as Course;
+    renderedHoleKey = null;
+    if (latestPlay) {
+      renderActiveHoleOverlays(latestPlay);
+    }
+  } catch (err) {
+    console.error("savePinOverride error", err);
+  }
+}
+
+async function resetActiveHoleOverride() {
+  if (!activeCourse || !latestPlay) return;
+  try {
+    const resp = await fetch(
+      `/api/v1/courses/${encodeURIComponent(activeCourse.id)}/overrides/${latestPlay.holeNumber}`,
+      { method: "DELETE" }
+    );
+    if (!resp.ok) return;
+    activeCourse = (await resp.json()) as Course;
+    renderedHoleKey = null;
+    renderActiveHoleOverlays(latestPlay);
+  } catch (err) {
+    console.error("resetActiveHoleOverride error", err);
+  }
 }
 
 function getActiveHole(): Hole | null {
@@ -496,22 +643,23 @@ function clearArcLabels() {
 function renderActiveHoleOverlays(play: PlayState | null) {
   if (!mapLoaded) return;
   const greenSrc = map.getSource("active-green") as maplibregl.GeoJSONSource | undefined;
+  const teeSrc = map.getSource("hole-tee-point") as maplibregl.GeoJSONSource | undefined;
   const lineSrc = map.getSource("hole-centerline") as maplibregl.GeoJSONSource | undefined;
   const arcsSrc = map.getSource("hole-arcs") as maplibregl.GeoJSONSource | undefined;
   const fmbSrc = map.getSource("green-fmb-points") as maplibregl.GeoJSONSource | undefined;
-  if (!greenSrc || !lineSrc || !arcsSrc || !fmbSrc) return;
+  if (!greenSrc || !teeSrc || !lineSrc || !arcsSrc || !fmbSrc) return;
 
   if (!play) {
     greenSrc.setData(emptyFC());
+    teeSrc.setData(emptyFC());
     lineSrc.setData(emptyFC());
     arcsSrc.setData(emptyFC());
     fmbSrc.setData(emptyFC());
     clearArcLabels();
-    renderedHoleNum = null;
+    renderedHoleKey = null;
     return;
   }
 
-  // Update dynamic F / M / B markers on every telemetry tick (rotates with player approach!).
   const fmbFeatures: GeoJSON.Feature[] = [
     {
       type: "Feature",
@@ -544,16 +692,25 @@ function renderActiveHoleOverlays(play: PlayState | null) {
   }
   fmbSrc.setData({ type: "FeatureCollection", features: fmbFeatures });
 
-  // Only rebuild static hole geometry (green polygon, centerline, 100/150/200 arcs) when hole changes.
-  if (renderedHoleNum === play.holeNumber) {
-    return;
-  }
-  renderedHoleNum = play.holeNumber;
-
   const hole = getActiveHole();
   if (!hole) return;
 
-  // Green polygon
+  // Include tee + green coords in cache key so manual pin overrides redraw immediately.
+  const key = `${play.courseId}:${play.holeNumber}:${hole.tee.lat.toFixed(6)},${hole.tee.lon.toFixed(6)}:${hole.green.center.lat.toFixed(6)},${hole.green.center.lon.toFixed(6)}`;
+  if (renderedHoleKey === key) return;
+  renderedHoleKey = key;
+
+  teeSrc.setData({
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [hole.tee.lon, hole.tee.lat] },
+        properties: {},
+      },
+    ],
+  });
+
   if (hole.green.polygon && hole.green.polygon.length >= 3) {
     const ring = hole.green.polygon.map((p) => [p.lon, p.lat]);
     ring.push([hole.green.polygon[0].lon, hole.green.polygon[0].lat]);
@@ -571,7 +728,6 @@ function renderActiveHoleOverlays(play: PlayState | null) {
     greenSrc.setData(emptyFC());
   }
 
-  // Hole centerline
   if (hole.centerline && hole.centerline.length >= 2) {
     lineSrc.setData({
       type: "FeatureCollection",
@@ -605,7 +761,6 @@ function renderActiveHoleOverlays(play: PlayState | null) {
     });
   }
 
-  // Concentric 100 / 150 / 200 yd arcs around green + approach-side labels
   const holeLengthYds = distanceYards(hole.tee, hole.green.center);
   const greenToTeeBearing = bearingDeg(hole.green.center, hole.tee);
   const arcFeatures: GeoJSON.Feature[] = [];
@@ -764,9 +919,7 @@ function updateCartMarker(fix: GPSFix) {
           type: "Point",
           coordinates: [fix.lon, fix.lat],
         },
-        properties: {
-          heading: fix.headingDeg,
-        },
+        properties: { heading: fix.headingDeg },
       },
     ],
   });
@@ -774,6 +927,12 @@ function updateCartMarker(fix: GPSFix) {
 
 function renderBadges(mode: string, offline: boolean) {
   badgesEl.innerHTML = "";
+  if (activeTileSource.localOnly) {
+    const b = document.createElement("span");
+    b.className = "badge sim";
+    b.textContent = "MBTILES";
+    badgesEl.appendChild(b);
+  }
   if (mode === "sim") {
     const b = document.createElement("span");
     b.className = "badge sim";
@@ -800,6 +959,7 @@ async function handleTelemetry(msg: StreamMessage) {
 
   btnSimMove.classList.toggle("hidden", !isSimMode);
   btnJumpTee.classList.toggle("hidden", !(isSimMode && latestPlay));
+  btnOpenPinEditor.classList.toggle("hidden", !latestPlay);
   renderBadges(msg.mode, msg.offline);
 
   const accYds = (msg.fix.accuracyM * METERS_TO_YARDS).toFixed(1);
@@ -808,17 +968,16 @@ async function handleTelemetry(msg: StreamMessage) {
   accReadoutEl.textContent = `±${accYds} yd`;
   coordsReadoutEl.textContent = `${msg.fix.lat.toFixed(5)}, ${msg.fix.lon.toFixed(5)}`;
 
-  // Sync full course geometry if the active course changed on the backend.
   if (latestPlay && latestPlay.courseId !== activeCourse?.id) {
     activeCourse = await fetchActiveCourse();
-    renderedHoleNum = null;
+    renderedHoleKey = null;
     renderCourseOverlays();
   } else if (!latestPlay && activeCourse) {
     activeCourse = null;
+    setEditMode(false);
     renderCourseOverlays();
   }
 
-  // Update HUD views
   if (latestPlay) {
     holeBarEl.classList.remove("hidden");
     btnFrameHole.classList.remove("hidden");
@@ -840,13 +999,12 @@ async function handleTelemetry(msg: StreamMessage) {
       rowFrontEl.classList.add("hidden");
     }
 
+    if (editMode) updateEditBarTitle();
     renderActiveHoleOverlays(latestPlay);
 
     if (prevCourseId !== latestPlay.courseId || prevHoleNum !== latestPlay.holeNumber) {
       clearMeasureOverlay();
-      if (activeCourse) {
-        frameActiveHole(true);
-      }
+      if (activeCourse) frameActiveHole(true);
     }
   } else {
     holeBarEl.classList.add("hidden");
@@ -857,9 +1015,7 @@ async function handleTelemetry(msg: StreamMessage) {
   }
 
   updateCartMarker(msg.fix);
-  if (measurePin) {
-    renderMeasureOverlay();
-  }
+  if (measurePin) renderMeasureOverlay();
 
   const moved = !prevFix || prevFix.lat !== msg.fix.lat || prevFix.lon !== msg.fix.lon;
   if (!hasCenteredOnce) {
@@ -911,8 +1067,75 @@ function openHolePicker() {
   holeModal.classList.remove("hidden");
 }
 
+function renderTileSourcePills() {
+  tileSourcesListEl.innerHTML = "";
+  for (const src of availableTileSources) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "source-pill" + (src.name === activeTileSource.name ? " active" : "");
+    btn.innerHTML = `${escapeHtml(src.label)}${src.localOnly ? `<span class="source-tag">LOCAL</span>` : ""}`;
+    btn.addEventListener("click", () => switchTileSource(src));
+    tileSourcesListEl.appendChild(btn);
+  }
+}
+
+function stopPrefetchPoll(courseId: string) {
+  const timer = prefetchTimers.get(courseId);
+  if (timer !== undefined) {
+    window.clearInterval(timer);
+    prefetchTimers.delete(courseId);
+  }
+}
+
+function updatePrefetchUI(
+  courseId: string,
+  st: PrefetchStatus,
+  progEl: HTMLElement,
+  textEl: HTMLElement,
+  fillEl: HTMLElement,
+  btnEl: HTMLButtonElement
+) {
+  if (st.state === "idle") {
+    progEl.classList.add("hidden");
+    btnEl.textContent = "CACHE";
+    btnEl.disabled = isOffline || activeTileSource.localOnly;
+    return;
+  }
+
+  progEl.classList.remove("hidden");
+  const pct = st.total > 0 ? Math.min(100, Math.round((st.completed / st.total) * 100)) : 0;
+  fillEl.style.width = `${pct}%`;
+
+  if (st.state === "running") {
+    textEl.textContent = `Caching ${st.source} (z${st.minZoom}–${st.maxZoom}): ${st.completed} / ${st.total} (${pct}%)`;
+    btnEl.textContent = "CANCEL";
+    btnEl.disabled = false;
+  } else if (st.state === "done") {
+    stopPrefetchPoll(courseId);
+    const failedNote = st.failed > 0 ? ` · ${st.failed} failed` : "";
+    textEl.textContent = `Offline ready (${st.source} z${st.minZoom}–${st.maxZoom}): ${st.completed} tiles (${st.skipped} cached${failedNote})`;
+    btnEl.textContent = "CACHED";
+    btnEl.disabled = isOffline || activeTileSource.localOnly;
+    void pollHealth();
+  } else if (st.state === "canceled") {
+    stopPrefetchPoll(courseId);
+    textEl.textContent = `Canceled at ${st.completed} / ${st.total} tiles`;
+    btnEl.textContent = "CACHE";
+    btnEl.disabled = isOffline || activeTileSource.localOnly;
+  } else {
+    stopPrefetchPoll(courseId);
+    textEl.textContent = `Sync error: ${st.error ?? "unknown"}`;
+    btnEl.textContent = "RETRY";
+    btnEl.disabled = isOffline || activeTileSource.localOnly;
+  }
+}
+
 async function refreshSavedCourses() {
   savedCoursesList.innerHTML = `<div class="empty-note">Loading…</div>`;
+  for (const id of Array.from(prefetchTimers.keys())) {
+    stopPrefetchPoll(id);
+  }
+
   try {
     const resp = await fetch("/api/v1/courses");
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -927,14 +1150,78 @@ async function refreshSavedCourses() {
       const row = document.createElement("div");
       row.className = "course-item";
       row.innerHTML = `
-        <div class="course-item-info">
-          <div class="course-item-name">${escapeHtml(c.name)}</div>
-          <div class="course-item-meta">${c.holeCount} holes</div>
+        <div class="course-item-row">
+          <div class="course-item-info">
+            <div class="course-item-name">${escapeHtml(c.name)}</div>
+            <div class="course-item-meta">${c.holeCount} holes</div>
+          </div>
+          <div class="course-item-actions">
+            <button class="item-btn" data-play type="button">${latestPlay?.courseId === c.id ? "ACTIVE" : "PLAY"}</button>
+            <button class="item-btn secondary" data-cache type="button">CACHE</button>
+            <button class="item-btn danger" data-del type="button">DEL</button>
+          </div>
         </div>
-        <div class="course-item-actions">
-          <button class="item-btn" data-play type="button">${latestPlay?.courseId === c.id ? "ACTIVE" : "PLAY"}</button>
-          <button class="item-btn danger" data-del type="button">DEL</button>
+        <div class="prefetch-progress hidden" data-prog>
+          <div class="prefetch-progress-text" data-prog-text></div>
+          <div class="prefetch-bar"><div class="prefetch-bar-fill" data-prog-fill style="width:0%"></div></div>
         </div>`;
+
+      const cacheBtn = row.querySelector("[data-cache]") as HTMLButtonElement;
+      const progEl = row.querySelector("[data-prog]") as HTMLElement;
+      const progText = row.querySelector("[data-prog-text]") as HTMLElement;
+      const progFill = row.querySelector("[data-prog-fill]") as HTMLElement;
+
+      const pollPrefetch = async () => {
+        try {
+          const r = await fetch(`/api/v1/courses/${encodeURIComponent(c.id)}/prefetch`);
+          if (!r.ok) return;
+          const st = (await r.json()) as PrefetchStatus;
+          updatePrefetchUI(c.id, st, progEl, progText, progFill, cacheBtn);
+        } catch {
+          // Ignore transient poll errors.
+        }
+      };
+
+      const startPolling = () => {
+        stopPrefetchPoll(c.id);
+        prefetchTimers.set(c.id, window.setInterval(() => void pollPrefetch(), 500));
+      };
+
+      // Check existing job state when opening the modal.
+      void pollPrefetch().then(() => {
+        if (cacheBtn.textContent === "CANCEL") startPolling();
+      });
+
+      cacheBtn.addEventListener("click", async () => {
+        if (cacheBtn.textContent === "CANCEL") {
+          await fetch(`/api/v1/courses/${encodeURIComponent(c.id)}/prefetch`, { method: "DELETE" });
+          await pollPrefetch();
+          return;
+        }
+        if (activeTileSource.localOnly) {
+          progEl.classList.remove("hidden");
+          progText.textContent = "Local MBTiles archive is already 100% offline.";
+          progFill.style.width = "100%";
+          return;
+        }
+        const res = await fetch(`/api/v1/courses/${encodeURIComponent(c.id)}/prefetch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source: activeTileSource.name,
+            minZoom: 14,
+            maxZoom: activeTileSource.maxZoom,
+          }),
+        });
+        if (!res.ok) {
+          progEl.classList.remove("hidden");
+          progText.textContent = `Cannot cache: ${await res.text()}`;
+          return;
+        }
+        const st = (await res.json()) as PrefetchStatus;
+        updatePrefetchUI(c.id, st, progEl, progText, progFill, cacheBtn);
+        startPolling();
+      });
 
       row.querySelector("[data-play]")!.addEventListener("click", async () => {
         const res = await fetch("/api/v1/session/course", {
@@ -944,13 +1231,14 @@ async function refreshSavedCourses() {
         });
         if (res.ok) {
           activeCourse = (await res.json()) as Course;
-          renderedHoleNum = null;
+          renderedHoleKey = null;
           renderCourseOverlays();
           coursesModal.classList.add("hidden");
         }
       });
 
       row.querySelector("[data-del]")!.addEventListener("click", async () => {
+        stopPrefetchPoll(c.id);
         await fetch(`/api/v1/courses/${encodeURIComponent(c.id)}`, { method: "DELETE" });
         await refreshSavedCourses();
       });
@@ -991,22 +1279,24 @@ async function searchNearbyOSM() {
     }
     const candidates = (await resp.json()) as OSMCandidate[];
     if (candidates.length === 0) {
-      osmStatusEl.textContent = "No golf courses found within 15 km. Pan the map to your course and search again.";
+      osmStatusEl.textContent = "No golf courses found. Try another name or pan the map and search again.";
       return;
     }
 
-    osmStatusEl.textContent = `Found ${candidates.length} nearby course${candidates.length === 1 ? "" : "s"}:`;
+    osmStatusEl.textContent = `Found ${candidates.length} course${candidates.length === 1 ? "" : "s"}:`;
     for (const c of candidates.slice(0, 12)) {
       const miles = (c.distanceM / 1609.344).toFixed(1);
       const row = document.createElement("div");
       row.className = "course-item";
       row.innerHTML = `
-        <div class="course-item-info">
-          <div class="course-item-name">${escapeHtml(c.name)}</div>
-          <div class="course-item-meta">${miles} mi from map center</div>
-        </div>
-        <div class="course-item-actions">
-          <button class="item-btn" type="button">IMPORT</button>
+        <div class="course-item-row">
+          <div class="course-item-info">
+            <div class="course-item-name">${escapeHtml(c.name)}</div>
+            <div class="course-item-meta">${miles} mi from map center</div>
+          </div>
+          <div class="course-item-actions">
+            <button class="item-btn" type="button">IMPORT</button>
+          </div>
         </div>`;
 
       const btn = row.querySelector("button")!;
@@ -1026,11 +1316,9 @@ async function searchNearbyOSM() {
               jumpToTee: isSimMode,
             }),
           });
-          if (!impResp.ok) {
-            throw new Error(await impResp.text());
-          }
+          if (!impResp.ok) throw new Error(await impResp.text());
           activeCourse = (await impResp.json()) as Course;
-          renderedHoleNum = null;
+          renderedHoleKey = null;
           renderCourseOverlays();
           coursesModal.classList.add("hidden");
         } catch (err) {
@@ -1079,24 +1367,46 @@ btnNorth.addEventListener("click", () => {
 btnClearPin.addEventListener("click", clearMeasureOverlay);
 
 btnJumpTee.addEventListener("click", () => {
-  if (latestPlay) {
-    void selectHole(latestPlay.holeNumber, true);
-  }
+  if (latestPlay) void selectHole(latestPlay.holeNumber, true);
 });
 
 btnSimMove.addEventListener("click", () => {
+  if (editMode) setEditMode(false);
   simMoveEnabled = !simMoveEnabled;
   btnSimMove.classList.toggle("sim-active", simMoveEnabled);
   simHintEl.classList.toggle("hidden", !simMoveEnabled);
   mapContainer.classList.toggle("sim-crosshair", simMoveEnabled);
 });
 
+btnOpenPinEditor.addEventListener("click", () => {
+  coursesModal.classList.add("hidden");
+  editTarget = "green";
+  setEditMode(true);
+});
+
+btnEditGreen.addEventListener("click", () => {
+  editTarget = "green";
+  updateEditBarTitle();
+});
+btnEditTee.addEventListener("click", () => {
+  editTarget = "tee";
+  updateEditBarTitle();
+});
+btnEditReset.addEventListener("click", () => void resetActiveHoleOverride());
+btnEditDone.addEventListener("click", () => setEditMode(false));
+
 btnHolePrev.addEventListener("click", () => stepHole(-1));
 btnHoleNext.addEventListener("click", () => stepHole(1));
 btnHolePicker.addEventListener("click", openHolePicker);
 btnCloseHoleModal.addEventListener("click", () => holeModal.classList.add("hidden"));
 
+const closeCoursesModal = () => {
+  coursesModal.classList.add("hidden");
+  for (const id of Array.from(prefetchTimers.keys())) stopPrefetchPoll(id);
+};
+
 const openCoursesModal = () => {
+  renderTileSourcePills();
   coursesModal.classList.remove("hidden");
   void refreshSavedCourses();
 };
@@ -1105,7 +1415,7 @@ btnFindCourseCta.addEventListener("click", () => {
   openCoursesModal();
   void searchNearbyOSM();
 });
-btnCloseCourses.addEventListener("click", () => coursesModal.classList.add("hidden"));
+btnCloseCourses.addEventListener("click", closeCoursesModal);
 btnSearchOsm.addEventListener("click", () => void searchNearbyOSM());
 inputCourseQuery.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
@@ -1114,12 +1424,11 @@ inputCourseQuery.addEventListener("keydown", (e) => {
   }
 });
 
-// Close modals on backdrop tap
 holeModal.addEventListener("click", (e) => {
   if (e.target === holeModal) holeModal.classList.add("hidden");
 });
 coursesModal.addEventListener("click", (e) => {
-  if (e.target === coursesModal) coursesModal.classList.add("hidden");
+  if (e.target === coursesModal) closeCoursesModal();
 });
 
 function connectStream() {
@@ -1133,9 +1442,7 @@ function connectStream() {
   ws.addEventListener("message", (event) => {
     try {
       const msg = JSON.parse(event.data) as StreamMessage;
-      if (msg.type === "telemetry") {
-        void handleTelemetry(msg);
-      }
+      if (msg.type === "telemetry") void handleTelemetry(msg);
     } catch (err) {
       console.error("bad telemetry frame", err);
     }
@@ -1152,11 +1459,31 @@ async function pollHealth() {
   const data = await fetchHealth();
   if (!data) return;
   tileStatusEl.textContent = `Cached: ${data.cachedTiles}`;
+  if (data.tileSources?.length) {
+    availableTileSources = data.tileSources;
+  }
 }
 
 async function bootstrap() {
   const [health, existingCourse] = await Promise.all([fetchHealth(), fetchActiveCourse()]);
-  const tileSource = health?.tileSource?.name ? health.tileSource : DEFAULT_TILE_SOURCE;
+  if (health?.tileSources?.length) {
+    availableTileSources = health.tileSources;
+  }
+
+  // Respect explicit server-selected local MBTiles first; otherwise restore user's preferred source.
+  let chosen = health?.tileSource?.name ? health.tileSource : DEFAULT_TILE_SOURCE;
+  if (!chosen.localOnly) {
+    try {
+      const savedName = window.localStorage.getItem(TILE_SOURCE_STORAGE_KEY);
+      if (savedName) {
+        const match = availableTileSources.find((s) => s.name === savedName);
+        if (match) chosen = match;
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
   const center: [number, number] = health?.fix
     ? [health.fix.lon, health.fix.lat]
     : [-97.7756, 30.2896];
@@ -1165,7 +1492,7 @@ async function bootstrap() {
   }
   activeCourse = existingCourse;
 
-  initMap(tileSource, center);
+  initMap(chosen, center);
   connectStream();
   window.setInterval(pollHealth, 5000);
 }

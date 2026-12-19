@@ -46,8 +46,72 @@ body,
   inset: 0;
 }
 
-#map.sim-crosshair canvas {
+#map.sim-crosshair canvas,
+#map.edit-crosshair canvas {
   cursor: crosshair;
+}
+
+/* Pin Override Edit Bar */
+.edit-bar {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--pad) + 3.4rem);
+  transform: translateX(-50%);
+  background: rgba(18, 24, 32, 0.94);
+  border: 1.5px solid var(--accent-yellow);
+  border-radius: var(--radius);
+  padding: 0.55rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  z-index: 20;
+  backdrop-filter: blur(10px);
+  max-width: calc(100dvw - 2 * var(--pad));
+}
+
+.edit-bar-title {
+  font-size: clamp(0.75rem, 1.55vmin, 0.9rem);
+  font-weight: 800;
+  color: var(--accent-yellow);
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+.edit-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem;
+}
+
+.edit-btn {
+  min-height: 2.5rem;
+  padding: 0 0.8rem;
+  border-radius: 0.45rem;
+  border: 1px solid var(--border-card);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.edit-btn.active {
+  background: rgba(255, 214, 10, 0.24);
+  border-color: var(--accent-yellow);
+  color: var(--accent-yellow);
+}
+
+.edit-btn.done {
+  background: var(--bg-card-active);
+  border-color: var(--accent-green);
+}
+
+.edit-btn.danger {
+  background: rgba(255, 69, 58, 0.16);
+  border-color: rgba(255, 69, 58, 0.5);
+  color: #ff8a80;
 }
 
 /* Top Bar */
@@ -359,6 +423,37 @@ body,
   z-index: 10;
 }
 
+.zoom-group {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+  overflow: hidden;
+  backdrop-filter: blur(8px);
+}
+
+.zoom-btn {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+}
+
+.zoom-readout {
+  padding: 0.22rem 0.4rem;
+  text-align: center;
+  font-size: clamp(0.68rem, 1.35vmin, 0.8rem);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  color: var(--accent-yellow);
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+}
+
 .ctrl-btn {
   min-width: var(--btn-size);
   min-height: var(--btn-size);
@@ -530,13 +625,85 @@ body,
 
 .course-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
+  flex-direction: column;
+  gap: 0.5rem;
   padding: 0.65rem 0.75rem;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 0.55rem;
+}
+
+.course-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.prefetch-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.prefetch-progress-text {
+  font-size: 0.76rem;
+  color: var(--accent-yellow);
+  font-variant-numeric: tabular-nums;
+}
+
+.prefetch-bar {
+  width: 100%;
+  height: 0.42rem;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.prefetch-bar-fill {
+  height: 100%;
+  background: var(--accent-green);
+  transition: width 180ms ease;
+}
+
+.source-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.source-pill {
+  min-height: 2.5rem;
+  padding: 0.35rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border-card);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.source-pill.active {
+  background: var(--bg-card-active);
+  border-color: var(--accent-green);
+}
+
+.source-tag {
+  font-size: 0.65rem;
+  padding: 0.1rem 0.35rem;
+  border-radius: 999px;
+  background: rgba(255, 214, 10, 0.22);
+  color: var(--accent-yellow);
+  letter-spacing: 0.04em;
+}
+
+.item-btn.secondary {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.55);
 }
 
 .course-item-info {
@@ -653,6 +820,29 @@ body,
     border-left: 1px solid rgba(255, 255, 255, 0.14);
     border-right: 1px solid rgba(255, 255, 255, 0.14);
     padding: 0 0.35rem;
+  }
+}
+
+/* Compact landscape screens (e.g. 7-inch 800x480) */
+@media (max-height: 540px) {
+  :root {
+    --btn-size: 2.75rem;
+    --pad: 0.5rem;
+  }
+
+  .hud-controls {
+    display: grid;
+    grid-template-columns: repeat(2, auto);
+    align-items: end;
+    gap: 0.35rem;
+  }
+
+  .zoom-group {
+    grid-row: span 2;
+  }
+
+  .yard-row.primary .yard-val {
+    font-size: clamp(2rem, 6vmin, 2.8rem);
   }
 }
 

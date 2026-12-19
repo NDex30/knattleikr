@@ -29,7 +29,8 @@ func main() {
 		gpsMode    = flag.String("gps", "sim", "GPS provider mode: sim")
 		simLat     = flag.Float64("sim-lat", gps.DefaultSimLat, "initial simulated GPS latitude")
 		simLon     = flag.Float64("sim-lon", gps.DefaultSimLon, "initial simulated GPS longitude")
-		tileSource = flag.String("tile-source", "esri", "default satellite tile source: esri (z19) or usgs (z16)")
+		tileSource = flag.String("tile-source", "esri", "default satellite tile source: esri (z19), usgs (z16), or local-<name>")
+		mbtiles    = flag.String("mbtiles", "", "optional path to a local .mbtiles archive (sets it as default tile source)")
 		offline    = flag.Bool("offline", false, "disable upstream tile and OSM fetches (cache-only mode)")
 		webDir     = flag.String("web-dir", "", "optional directory to serve frontend from disk instead of embedded bundle")
 	)
@@ -54,8 +55,29 @@ func main() {
 	}
 	defer tileProxy.Close()
 
-	if _, ok := tileProxy.Source(*tileSource); !ok {
-		logger.Error("unknown tile source", "source", *tileSource)
+	// Auto-discover any local *.mbtiles archives in <dataDir>/mbtiles/ (e.g. TxGIO 6-inch aerials).
+	mbtilesDir := filepath.Join(*dataDir, "mbtiles")
+	if loaded, err := tileProxy.LoadMBTilesDir(mbtilesDir); err != nil {
+		logger.Warn("failed loading some mbtiles archives", "dir", mbtilesDir, "err", err)
+	} else {
+		for _, src := range loaded {
+			logger.Info("registered local mbtiles source", "source", src.Name, "label", src.Label, "maxZoom", src.MaxZoom)
+		}
+	}
+
+	selectedTileSource := *tileSource
+	if *mbtiles != "" {
+		info, err := tileProxy.RegisterMBTiles("local-custom", *mbtiles)
+		if err != nil {
+			logger.Error("failed to open -mbtiles archive", "path", *mbtiles, "err", err)
+			os.Exit(1)
+		}
+		logger.Info("registered explicit mbtiles source", "source", info.Name, "label", info.Label, "maxZoom", info.MaxZoom)
+		selectedTileSource = info.Name
+	}
+
+	if _, ok := tileProxy.Source(selectedTileSource); !ok {
+		logger.Error("unknown tile source", "source", selectedTileSource)
 		os.Exit(1)
 	}
 
@@ -70,7 +92,7 @@ func main() {
 	session := golf.NewSession()
 	// Auto-load the most recently used cached course on boot for immediate play.
 	if cached, err := courseStore.ListCourses(context.Background()); err == nil && len(cached) > 0 {
-		if latestCourse, err := courseStore.GetCourse(context.Background(), cached[0].ID); err == nil {
+		if latestCourse, err := courseStore.GetCourseWithOverrides(context.Background(), cached[0].ID); err == nil {
 			fix := provider.Latest()
 			session.SetCourse(latestCourse, golf.Point{Lat: fix.Lat, Lon: fix.Lon})
 			logger.Info("auto-loaded cached course", "course", latestCourse.Name, "holes", len(latestCourse.Holes))
@@ -92,7 +114,7 @@ func main() {
 	osmClient := osm.NewClient("", "")
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           api.NewServer(provider, tileProxy, courseStore, osmClient, session, *tileSource, staticFS, logger),
+		Handler:           api.NewServer(provider, tileProxy, courseStore, osmClient, session, selectedTileSource, staticFS, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -103,7 +125,7 @@ func main() {
 		logger.Info("knattleikr server listening",
 			"addr", *addr,
 			"gps", provider.Mode(),
-			"tileSource", *tileSource,
+			"tileSource", selectedTileSource,
 			"offline", *offline,
 			"tileDB", tileDBPath,
 			"courseDB", courseDBPath,

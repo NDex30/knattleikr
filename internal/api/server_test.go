@@ -51,6 +51,7 @@ func TestHealthSimFixCourseSelectionAndWebSocketStream(t *testing.T) {
 		ID:     "osm:way:1",
 		Name:   "Sample Links",
 		Center: golf.Point{Lat: 30.290, Lon: -97.775},
+		BBox:   golf.BBox{MinLat: 30.289, MinLon: -97.776, MaxLat: 30.293, MaxLon: -97.774},
 		Holes: []golf.Hole{
 			{
 				Number: 1,
@@ -176,7 +177,103 @@ func TestHealthSimFixCourseSelectionAndWebSocketStream(t *testing.T) {
 	if err := json.NewDecoder(hResp.Body).Decode(&health); err != nil {
 		t.Fatalf("decode health: %v", err)
 	}
-	if health.Status != "ok" || health.CachedTiles != 1 || health.TileSource.Name != "esri" {
+	if health.Status != "ok" || health.CachedTiles != 1 || health.TileSource.Name != "esri" || len(health.TileSources) == 0 {
 		t.Fatalf("unexpected health response: %+v", health)
+	}
+
+	// 6. Manual green pin override updates active course and recalculates yardage.
+	ovReq, _ := http.NewRequest(
+		http.MethodPut,
+		srv.URL+"/api/v1/courses/osm:way:1/overrides",
+		bytes.NewBufferString(`{"holeNumber":2,"greenCenter":{"lat":30.2920,"lon":-97.7750}}`),
+	)
+	ovReq.Header.Set("Content-Type", "application/json")
+	ovResp, err := http.DefaultClient.Do(ovReq)
+	if err != nil {
+		t.Fatalf("override PUT: %v", err)
+	}
+	defer ovResp.Body.Close()
+	if ovResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from override PUT, got %d", ovResp.StatusCode)
+	}
+	var updatedCourse golf.Course
+	if err := json.NewDecoder(ovResp.Body).Decode(&updatedCourse); err != nil {
+		t.Fatalf("decode updated course: %v", err)
+	}
+	if updatedCourse.Holes[1].Green.Center.Lat != 30.2920 {
+		t.Fatalf("expected overridden Hole 2 green lat=30.2920, got %+v", updatedCourse.Holes[1].Green.Center)
+	}
+
+	// 7. Offline course prefetch downloads bounding-box tiles cleanly.
+	pfResp, err := http.Post(srv.URL+"/api/v1/courses/osm:way:1/prefetch", "application/json", bytes.NewBufferString(`{"source":"esri","minZoom":14,"maxZoom":15}`))
+	if err != nil {
+		t.Fatalf("prefetch POST: %v", err)
+	}
+	pfResp.Body.Close()
+	if pfResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 from prefetch POST, got %d", pfResp.StatusCode)
+	}
+	prefetchDone := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		stResp, err := http.Get(srv.URL + "/api/v1/courses/osm:way:1/prefetch")
+		if err != nil {
+			t.Fatalf("prefetch GET: %v", err)
+		}
+		var st tiles.PrefetchStatus
+		_ = json.NewDecoder(stResp.Body).Decode(&st)
+		stResp.Body.Close()
+		if st.State == "done" {
+			if st.Total == 0 || st.Completed != st.Total {
+				t.Fatalf("unexpected prefetch done status: %+v", st)
+			}
+			prefetchDone = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !prefetchDone {
+		t.Fatal("timed out waiting for API prefetch job to complete")
+	}
+
+	// 8. In offline mode, missing tiles return 404 (so MapLibre overzooms parent tiles instead of turning black)
+	// and health caps tileSource.maxZoom to the highest cached zoom in SQLite.
+	_ = tileProxy.Close()
+	offlineProxy, err := tiles.NewProxy(
+		filepath.Join(dir, "tiles.db"),
+		map[string]tiles.Source{
+			"esri": {Name: "esri", URLTemplate: upstream.URL + "/{z}/{y}/{x}", MaxZoom: 19},
+		},
+		true,
+	)
+	if err != nil {
+		t.Fatalf("NewProxy offline: %v", err)
+	}
+	defer offlineProxy.Close()
+
+	offlineSrv := httptest.NewServer(NewServer(sim, offlineProxy, courseStore, osm.NewClient("", ""), sess, "esri", nil, nil))
+	defer offlineSrv.Close()
+
+	missResp, err := http.Get(offlineSrv.URL + "/api/v1/tiles/esri/18/59868/108642")
+	if err != nil {
+		t.Fatalf("offline miss GET: %v", err)
+	}
+	missResp.Body.Close()
+	if missResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on uncached offline tile, got %d", missResp.StatusCode)
+	}
+
+	ohResp, err := http.Get(offlineSrv.URL + "/api/v1/health")
+	if err != nil {
+		t.Fatalf("offline health GET: %v", err)
+	}
+	defer ohResp.Body.Close()
+	var offlineHealth HealthResponse
+	if err := json.NewDecoder(ohResp.Body).Decode(&offlineHealth); err != nil {
+		t.Fatalf("decode offline health: %v", err)
+	}
+	// Earlier tile GET cached z17, while source maxZoom is 19 -> offline mode must cap maxZoom at 17.
+	if offlineHealth.TileSource.MaxZoom != 17 {
+		t.Fatalf("expected offline TileSource.MaxZoom capped at 17, got %d", offlineHealth.TileSource.MaxZoom)
 	}
 }

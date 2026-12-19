@@ -4,6 +4,7 @@ Offline-first golf yardage and course navigation dashboard for a Raspberry Pi 5 
 
 * [Hardware Spec](docs/ez-go-txt-golf-cart-pi-5-dashboard-spec.md)
 * [Software Architecture Plan](docs/software-architecture-plan.md)
+* [Public-Domain Texas TxGIO 6-Inch Imagery Guide](docs/txgio-imagery-guide.md)
 
 ## Quick Start (Local Development)
 
@@ -16,16 +17,20 @@ make run
 
 Open `http://localhost:8080` in your browser:
 
-1. Click **Find Nearby Course** (or **COURSES → Search Map Area**) to discover and import any real golf course from OpenStreetMap (pan the map anywhere first to find your home course).
-2. Use **◀ / ▶** (or tap the hole badge) to step through holes, and **HOLE ↑** to rotate the map tee-to-green.
-3. Tap anywhere on the satellite map to measure a **Cart → Target / Target → Green** layup split.
-4. Click **SIM MOVE** in the bottom-right controls, then click anywhere on the map to teleport the simulated cart and watch dynamic **Front / Mid / Back** yardages recalculate live.
+1. Click **Find Nearby Course** (or **COURSES**) to discover and import any real golf course from OpenStreetMap (e.g., search `Onion Creek Club`).
+2. Click **CACHE** on a saved course to pre-download its offline satellite tiles (zoom 14–19), or drop a local `.mbtiles` archive into `data/mbtiles/` (see [TxGIO 6-inch guide](docs/txgio-imagery-guide.md)) and switch sources under **COURSES → MAP IMAGERY SOURCE**.
+3. Use **◀ / ▶** (or tap the hole badge) to step through holes, **HOLE ↑** to rotate tee-to-green, and **COURSES → Edit Hole Pins** if you ever want to fine-tune a tee box or green center.
+4. Tap anywhere on the satellite map to measure a **Cart → Target / Target → Green** layup split.
+5. Click **SIM MOVE** in the bottom-right controls, then click anywhere on the map to teleport the simulated cart and watch dynamic **Front / Mid / Back** yardages recalculate live.
 
 ### Useful Flags
 
 ```bash
-# Run cache-only offline mode (verifies previously viewed tiles still load with zero network)
+# Run cache-only offline mode (verifies cached courses + tiles work with zero network)
 ./bin/knattleikr -offline
+
+# Load a local .mbtiles archive directly (e.g., Texas TxGIO 6-inch imagery)
+./bin/knattleikr -mbtiles data/mbtiles/onion-creek-txgio.mbtiles -offline
 
 # Switch to public-domain USGS National Map Imagery (z16; default is Esri World Imagery z19)
 ./bin/knattleikr -tile-source usgs

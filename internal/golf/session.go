@@ -49,6 +49,28 @@ func (s *Session) ClearCourse() {
 	s.manualLocked = false
 }
 
+// UpdateCourse replaces the active course geometry in-place while preserving the current hole.
+func (s *Session) UpdateCourse(c Course) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.course == nil || s.course.ID != c.ID {
+		return
+	}
+	currHoleNum := 0
+	if s.holeIndex >= 0 && s.holeIndex < len(s.course.Holes) {
+		currHoleNum = s.course.Holes[s.holeIndex].Number
+	}
+	copied := c
+	s.course = &copied
+	s.holeIndex = 0
+	for i := range copied.Holes {
+		if copied.Holes[i].Number == currHoleNum {
+			s.holeIndex = i
+			break
+		}
+	}
+}
+
 // SelectHole switches to the requested 1-based hole number.
 func (s *Session) SelectHole(holeNum int) (*Hole, bool) {
 	s.mu.Lock()

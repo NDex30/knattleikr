@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -22,12 +24,15 @@ var (
 	ErrTileNotFound  = errors.New("tile not found")
 )
 
-// Source describes an upstream XYZ raster tile template.
+// Source describes a raster tile source (either upstream XYZ or local MBTiles).
 type Source struct {
-	Name        string
-	URLTemplate string // Supports {z}, {x}, {y}
-	Attribution string
-	MaxZoom     int
+	Name        string `json:"name"`
+	Label       string `json:"label"`
+	URLTemplate string `json:"-"` // Supports {z}, {x}, {y}
+	Attribution string `json:"attribution"`
+	MinZoom     int    `json:"minZoom"`
+	MaxZoom     int    `json:"maxZoom"`
+	LocalOnly   bool   `json:"localOnly"`
 }
 
 // DefaultSources returns built-in satellite tile sources.
@@ -37,14 +42,18 @@ func DefaultSources() map[string]Source {
 	return map[string]Source{
 		"usgs": {
 			Name:        "usgs",
+			Label:       "USGS National Map (z16)",
 			URLTemplate: "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}",
 			Attribution: "USGS National Map Imagery",
+			MinZoom:     0,
 			MaxZoom:     16,
 		},
 		"esri": {
 			Name:        "esri",
+			Label:       "Esri World Imagery (z19)",
 			URLTemplate: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
 			Attribution: "Esri World Imagery",
+			MinZoom:     0,
 			MaxZoom:     19,
 		},
 	}
@@ -54,13 +63,16 @@ func DefaultSources() map[string]Source {
 type Tile struct {
 	Data        []byte
 	ContentType string
-	CacheStatus string // HIT, MISS, or OFFLINE
+	CacheStatus string // HIT, MISS, OFFLINE, or MBTILES
 }
 
-// Proxy serves raster tiles from a local SQLite cache and falls back to upstream when online.
+// Proxy serves raster tiles from local MBTiles archives or a local SQLite cache,
+// falling back to upstream XYZ servers when online.
 type Proxy struct {
 	db      *sql.DB
+	mu      sync.RWMutex
 	sources map[string]Source
+	mbtiles map[string]*MBTilesSource
 	client  *http.Client
 	offline bool
 }
@@ -100,9 +112,18 @@ func NewProxy(dbPath string, sources map[string]Source, offline bool) (*Proxy, e
 		sources = DefaultSources()
 	}
 
+	copied := make(map[string]Source, len(sources))
+	for k, v := range sources {
+		if v.Label == "" {
+			v.Label = v.Name
+		}
+		copied[k] = v
+	}
+
 	return &Proxy{
 		db:      db,
-		sources: sources,
+		sources: copied,
+		mbtiles: make(map[string]*MBTilesSource),
 		client: &http.Client{
 			Timeout: 10 * time.Second,
 		},
@@ -111,7 +132,75 @@ func NewProxy(dbPath string, sources map[string]Source, offline bool) (*Proxy, e
 }
 
 func (p *Proxy) Close() error {
+	p.mu.Lock()
+	for _, mb := range p.mbtiles {
+		_ = mb.Close()
+	}
+	p.mbtiles = nil
+	p.mu.Unlock()
 	return p.db.Close()
+}
+
+// RegisterMBTiles opens a local .mbtiles archive and registers it under name.
+func (p *Proxy) RegisterMBTiles(name, path string) (Source, error) {
+	mb, err := OpenMBTiles(name, path)
+	if err != nil {
+		return Source{}, err
+	}
+	info := mb.Info()
+
+	p.mu.Lock()
+	if prev, ok := p.mbtiles[name]; ok {
+		_ = prev.Close()
+	}
+	p.mbtiles[name] = mb
+	p.sources[name] = info
+	p.mu.Unlock()
+	return info, nil
+}
+
+// LoadMBTilesDir scans dir for *.mbtiles files and registers each as "local:<stem>".
+// Missing directories are ignored cleanly.
+func (p *Proxy) LoadMBTilesDir(dir string) ([]Source, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read mbtiles dir: %w", err)
+	}
+
+	var loaded []Source
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".mbtiles") {
+			continue
+		}
+		stem := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		srcName := "local-" + sanitizeSourceName(stem)
+		info, err := p.RegisterMBTiles(srcName, filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return loaded, err
+		}
+		loaded = append(loaded, info)
+	}
+	return loaded, nil
+}
+
+func sanitizeSourceName(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+			b.WriteRune(r)
+		case r == ' ' || r == '.':
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "mbtiles"
+	}
+	return out
 }
 
 func (p *Proxy) Offline() bool {
@@ -120,8 +209,44 @@ func (p *Proxy) Offline() bool {
 
 // Source looks up a configured tile source by name.
 func (p *Proxy) Source(name string) (Source, bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	src, ok := p.sources[name]
 	return src, ok
+}
+
+// Sources returns all registered tile sources sorted cleanly (local MBTiles first, then remote).
+func (p *Proxy) Sources() []Source {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make([]Source, 0, len(p.sources))
+	for _, s := range p.sources {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LocalOnly != out[j].LocalOnly {
+			return out[i].LocalOnly
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// HasCached checks whether an upstream tile is already present in local SQLite cache.
+func (p *Proxy) HasCached(ctx context.Context, sourceName string, z, x, y int) (bool, error) {
+	var exists int
+	err := p.db.QueryRowContext(
+		ctx,
+		`SELECT 1 FROM tiles WHERE source = ? AND z = ? AND x = ? AND y = ?`,
+		sourceName, z, x, y,
+	).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Count returns the total number of cached tiles in SQLite.
@@ -131,9 +256,23 @@ func (p *Proxy) Count(ctx context.Context) (int64, error) {
 	return n, err
 }
 
-// Get returns a tile from local cache, fetching and caching from upstream if online.
+// MaxCachedZoom returns the highest cached zoom level in SQLite for sourceName.
+func (p *Proxy) MaxCachedZoom(ctx context.Context, sourceName string) (int, bool) {
+	var maxZ sql.NullInt64
+	err := p.db.QueryRowContext(ctx, `SELECT MAX(z) FROM tiles WHERE source = ?`, sourceName).Scan(&maxZ)
+	if err != nil || !maxZ.Valid {
+		return 0, false
+	}
+	return int(maxZ.Int64), true
+}
+
+// Get returns a tile from a registered MBTiles archive or local SQLite cache,
+// fetching and caching from upstream if online.
 func (p *Proxy) Get(ctx context.Context, sourceName string, z, x, y int) (Tile, error) {
+	p.mu.RLock()
 	src, ok := p.sources[sourceName]
+	mb := p.mbtiles[sourceName]
+	p.mu.RUnlock()
 	if !ok {
 		return Tile{}, ErrUnknownSource
 	}
@@ -142,6 +281,9 @@ func (p *Proxy) Get(ctx context.Context, sourceName string, z, x, y int) (Tile, 
 	}
 	if src.MaxZoom > 0 && z > src.MaxZoom {
 		return Tile{CacheStatus: "MISS"}, ErrTileNotFound
+	}
+	if mb != nil {
+		return mb.Get(ctx, z, x, y)
 	}
 
 	var data []byte

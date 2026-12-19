@@ -36,6 +36,17 @@
         </div>
       </header>
 
+      <!-- Floating Pin Override Edit Toolbar -->
+      <div class="edit-bar hidden" id="edit-bar" role="region" aria-label="Pin override editor">
+        <div class="edit-bar-title" id="edit-bar-title">EDIT PINS · Tap map to place</div>
+        <div class="edit-bar-actions">
+          <button class="edit-btn active" id="btn-edit-green" type="button">GREEN</button>
+          <button class="edit-btn" id="btn-edit-tee" type="button">TEE</button>
+          <button class="edit-btn danger" id="btn-edit-reset" type="button">RESET</button>
+          <button class="edit-btn done" id="btn-edit-done" type="button">DONE</button>
+        </div>
+      </div>
+
       <aside class="hud-panel" aria-label="Yardage HUD">
         <div id="yardage-view" class="hidden">
           <div class="course-title" id="course-name-label">--</div>
@@ -78,8 +89,11 @@
       </aside>
 
       <nav class="hud-controls" aria-label="Map controls">
-        <button class="ctrl-btn" id="btn-zoom-in" type="button" title="Zoom in" aria-label="Zoom in">+</button>
-        <button class="ctrl-btn" id="btn-zoom-out" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+        <div class="zoom-group" aria-label="Zoom controls">
+          <button class="ctrl-btn zoom-btn" id="btn-zoom-in" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+          <div class="zoom-readout" id="zoom-readout" title="Current map zoom level">Z16.5</div>
+          <button class="ctrl-btn zoom-btn" id="btn-zoom-out" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+        </div>
         <button class="ctrl-btn ctrl-text hidden" id="btn-frame-hole" type="button" title="Orient tee-to-green">
           HOLE ↑
         </button>
@@ -107,13 +121,21 @@
         </div>
       </div>
 
-      <!-- Courses Drawer / Modal -->
+      <!-- Courses, Offline Sync & Map Source Modal -->
       <div class="modal-backdrop hidden" id="courses-modal">
         <div class="modal-card">
           <div class="modal-header">
-            <h2>Golf Courses</h2>
+            <h2>Courses &amp; Maps</h2>
             <button class="icon-close" id="btn-close-courses" type="button" aria-label="Close">✕</button>
           </div>
+
+          <section class="modal-section">
+            <div class="section-header-row">
+              <span class="section-label">MAP IMAGERY SOURCE</span>
+              <button class="secondary-cta hidden" id="btn-open-pin-editor" type="button">Edit Hole Pins</button>
+            </div>
+            <div class="source-pills" id="tile-sources-list"></div>
+          </section>
 
           <section class="modal-section">
             <div class="section-label">SAVED COURSES (OFFLINE)</div>

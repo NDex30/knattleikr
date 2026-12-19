@@ -25,6 +25,7 @@ type Server struct {
 	gps           gps.Provider
 	sim           *gps.SimProvider // non-nil only when running in sim mode
 	tiles         *tiles.Proxy
+	prefetch      *tiles.Prefetcher
 	courses       *store.CourseStore
 	osm           *osm.Client
 	session       *golf.Session
@@ -39,8 +40,11 @@ type Server struct {
 
 type TileSourceInfo struct {
 	Name        string `json:"name"`
+	Label       string `json:"label"`
+	MinZoom     int    `json:"minZoom"`
 	MaxZoom     int    `json:"maxZoom"`
 	Attribution string `json:"attribution"`
+	LocalOnly   bool   `json:"localOnly"`
 }
 
 type StreamMessage struct {
@@ -52,12 +56,19 @@ type StreamMessage struct {
 }
 
 type HealthResponse struct {
-	Status      string         `json:"status"`
-	GPSMode     string         `json:"gpsMode"`
-	Offline     bool           `json:"offline"`
-	CachedTiles int64          `json:"cachedTiles"`
-	TileSource  TileSourceInfo `json:"tileSource"`
-	Fix         gps.Fix        `json:"fix"`
+	Status      string           `json:"status"`
+	GPSMode     string           `json:"gpsMode"`
+	Offline     bool             `json:"offline"`
+	CachedTiles int64            `json:"cachedTiles"`
+	TileSource  TileSourceInfo   `json:"tileSource"`
+	TileSources []TileSourceInfo `json:"tileSources"`
+	Fix         gps.Fix          `json:"fix"`
+}
+
+type PrefetchRequest struct {
+	Source  string `json:"source,omitempty"`
+	MinZoom int    `json:"minZoom,omitempty"`
+	MaxZoom int    `json:"maxZoom,omitempty"`
 }
 
 type SimFixRequest struct {
@@ -112,6 +123,7 @@ func NewServer(
 		gps:           provider,
 		sim:           sim,
 		tiles:         tileProxy,
+		prefetch:      tiles.NewPrefetcher(tileProxy, 4),
 		courses:       courseStore,
 		osm:           osmClient,
 		session:       session,
@@ -132,6 +144,13 @@ func NewServer(
 	mux.HandleFunc("POST /api/v1/courses/import", s.handleImportCourse)
 	mux.HandleFunc("GET /api/v1/courses/active", s.handleActiveCourse)
 	mux.HandleFunc("DELETE /api/v1/courses/{id}", s.handleDeleteCourse)
+
+	mux.HandleFunc("POST /api/v1/courses/{id}/prefetch", s.handleStartPrefetch)
+	mux.HandleFunc("GET /api/v1/courses/{id}/prefetch", s.handleGetPrefetch)
+	mux.HandleFunc("DELETE /api/v1/courses/{id}/prefetch", s.handleCancelPrefetch)
+
+	mux.HandleFunc("PUT /api/v1/courses/{id}/overrides", s.handleUpsertOverride)
+	mux.HandleFunc("DELETE /api/v1/courses/{id}/overrides/{hole}", s.handleDeleteOverride)
 
 	mux.HandleFunc("POST /api/v1/session/course", s.handleSelectCourse)
 	mux.HandleFunc("POST /api/v1/session/hole", s.handleSelectHole)
@@ -169,18 +188,44 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	allSources := s.tiles.Sources()
+	sourceInfos := make([]TileSourceInfo, 0, len(allSources))
+	for _, src := range allSources {
+		sourceInfos = append(sourceInfos, s.effectiveTileSourceInfo(r.Context(), src))
+	}
+
 	writeJSON(w, http.StatusOK, HealthResponse{
 		Status:      "ok",
 		GPSMode:     s.gps.Mode(),
 		Offline:     s.tiles.Offline(),
 		CachedTiles: count,
-		TileSource: TileSourceInfo{
-			Name:        s.defaultSource.Name,
-			MaxZoom:     s.defaultSource.MaxZoom,
-			Attribution: s.defaultSource.Attribution,
-		},
-		Fix: s.gps.Latest(),
+		TileSource:  s.effectiveTileSourceInfo(r.Context(), s.defaultSource),
+		TileSources: sourceInfos,
+		Fix:         s.gps.Latest(),
 	})
+}
+
+func (s *Server) effectiveTileSourceInfo(ctx context.Context, src tiles.Source) TileSourceInfo {
+	label := src.Label
+	if label == "" {
+		label = src.Name
+	}
+	maxZoom := src.MaxZoom
+	// In offline mode, cap MapLibre's raster source maxzoom to the deepest zoom cached locally
+	// so zooming further smoothly overzooms cached tiles instead of blanking out.
+	if s.tiles.Offline() && !src.LocalOnly {
+		if cachedMax, ok := s.tiles.MaxCachedZoom(ctx, src.Name); ok && cachedMax < maxZoom {
+			maxZoom = cachedMax
+		}
+	}
+	return TileSourceInfo{
+		Name:        src.Name,
+		Label:       label,
+		MinZoom:     src.MinZoom,
+		MaxZoom:     maxZoom,
+		Attribution: src.Attribution,
+		LocalOnly:   src.LocalOnly,
+	}
 }
 
 func (s *Server) handleTile(w http.ResponseWriter, r *http.Request) {
@@ -199,8 +244,10 @@ func (s *Server) handleTile(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, tiles.ErrUnknownSource), errors.Is(err, tiles.ErrInvalidCoord):
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		case errors.Is(err, tiles.ErrTileNotFound):
+			// Return 404 (not 204) so MapLibre GL JS falls back to overzooming loaded parent tiles
+			// rather than rendering an empty black tile.
 			w.Header().Set("X-Tile-Cache", tile.CacheStatus)
-			w.WriteHeader(http.StatusNoContent)
+			w.WriteHeader(http.StatusNotFound)
 		default:
 			s.logger.Warn("tile fetch failed", "source", source, "z", z, "x", x, "y", y, "err", err)
 			w.Header().Set("X-Tile-Cache", "ERROR")
@@ -383,6 +430,11 @@ func (s *Server) handleImportCourse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Re-apply any saved manual pin overrides if re-importing an existing course.
+	if merged, err := s.courses.GetCourseWithOverrides(r.Context(), course.ID); err == nil {
+		course = merged
+	}
+
 	fix := s.gps.Latest()
 	activeHole := s.session.SetCourse(course, golf.Point{Lat: fix.Lat, Lon: fix.Lon})
 	if req.JumpToTee && s.sim != nil && activeHole != nil {
@@ -435,7 +487,7 @@ func (s *Server) handleSelectCourse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	course, err := s.courses.GetCourse(r.Context(), req.CourseID)
+	course, err := s.courses.GetCourseWithOverrides(r.Context(), req.CourseID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			http.Error(w, "course not found", http.StatusNotFound)
@@ -477,6 +529,152 @@ func (s *Server) handleSelectHole(w http.ResponseWriter, r *http.Request) {
 
 	fix := s.gps.Latest()
 	writeJSON(w, http.StatusOK, s.session.Evaluate(golf.Point{Lat: fix.Lat, Lon: fix.Lon}))
+}
+
+func (s *Server) handleStartPrefetch(w http.ResponseWriter, r *http.Request) {
+	if s.courses == nil {
+		http.Error(w, "course store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	id := r.PathValue("id")
+	course, err := s.courses.GetCourse(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "course not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to load course", http.StatusInternalServerError)
+		return
+	}
+
+	var req PrefetchRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
+	}
+	sourceName := req.Source
+	if sourceName == "" {
+		sourceName = s.defaultSource.Name
+	}
+	minZ := req.MinZoom
+	if minZ <= 0 {
+		minZ = 14
+	}
+	maxZ := req.MaxZoom
+	if maxZ <= 0 {
+		if src, ok := s.tiles.Source(sourceName); ok {
+			maxZ = src.MaxZoom
+		} else {
+			maxZ = 19
+		}
+	}
+
+	bbox := tiles.BBox{
+		MinLat: course.BBox.MinLat,
+		MinLon: course.BBox.MinLon,
+		MaxLat: course.BBox.MaxLat,
+		MaxLon: course.BBox.MaxLon,
+	}
+	if bbox.MaxLat <= bbox.MinLat || bbox.MaxLon <= bbox.MinLon {
+		http.Error(w, "course is missing bounding box", http.StatusBadRequest)
+		return
+	}
+
+	status, err := s.prefetch.Start(course.ID, sourceName, bbox, minZ, maxZ)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, status)
+}
+
+func (s *Server) handleGetPrefetch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	writeJSON(w, http.StatusOK, s.prefetch.Status(id))
+}
+
+func (s *Server) handleCancelPrefetch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.prefetch.Cancel(id)
+	writeJSON(w, http.StatusOK, s.prefetch.Status(id))
+}
+
+func (s *Server) handleUpsertOverride(w http.ResponseWriter, r *http.Request) {
+	if s.courses == nil {
+		http.Error(w, "course store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	id := r.PathValue("id")
+	if _, err := s.courses.GetCourse(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "course not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to load course", http.StatusInternalServerError)
+		return
+	}
+
+	var ov golf.HoleOverride
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&ov); err != nil {
+		http.Error(w, "invalid json payload", http.StatusBadRequest)
+		return
+	}
+	if ov.HoleNumber <= 0 || (ov.Tee == nil && ov.GreenCenter == nil) {
+		http.Error(w, "holeNumber and at least one of tee or greenCenter are required", http.StatusBadRequest)
+		return
+	}
+	if ov.Tee != nil && (ov.Tee.Lat < -90 || ov.Tee.Lat > 90 || ov.Tee.Lon < -180 || ov.Tee.Lon > 180) {
+		http.Error(w, "tee lat/lon out of range", http.StatusBadRequest)
+		return
+	}
+	if ov.GreenCenter != nil && (ov.GreenCenter.Lat < -90 || ov.GreenCenter.Lat > 90 || ov.GreenCenter.Lon < -180 || ov.GreenCenter.Lon > 180) {
+		http.Error(w, "greenCenter lat/lon out of range", http.StatusBadRequest)
+		return
+	}
+
+	if err := s.courses.UpsertOverride(r.Context(), id, ov); err != nil {
+		http.Error(w, "failed to save override", http.StatusInternalServerError)
+		return
+	}
+
+	merged, err := s.courses.GetCourseWithOverrides(r.Context(), id)
+	if err != nil {
+		http.Error(w, "failed to reload course", http.StatusInternalServerError)
+		return
+	}
+	s.session.UpdateCourse(merged)
+	s.broadcastSessionChange()
+	writeJSON(w, http.StatusOK, merged)
+}
+
+func (s *Server) handleDeleteOverride(w http.ResponseWriter, r *http.Request) {
+	if s.courses == nil {
+		http.Error(w, "course store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	id := r.PathValue("id")
+	holeNum, err := strconv.Atoi(r.PathValue("hole"))
+	if err != nil || holeNum <= 0 {
+		http.Error(w, "invalid hole number", http.StatusBadRequest)
+		return
+	}
+
+	if err := s.courses.DeleteOverride(r.Context(), id, holeNum); err != nil {
+		http.Error(w, "failed to delete override", http.StatusInternalServerError)
+		return
+	}
+
+	merged, err := s.courses.GetCourseWithOverrides(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "course not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to reload course", http.StatusInternalServerError)
+		return
+	}
+	s.session.UpdateCourse(merged)
+	s.broadcastSessionChange()
+	writeJSON(w, http.StatusOK, merged)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
