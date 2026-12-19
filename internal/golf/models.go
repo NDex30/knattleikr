@@ -45,6 +45,13 @@ type TeeBox struct {
 	Polygon []Point `json:"polygon,omitempty"`
 }
 
+// Layout defines a playable sequence of physical hole numbers (e.g., 18-hole or 9-hole routing).
+type Layout struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Holes []int  `json:"holes"`
+}
+
 // Course is the normalized internal representation of a golf course,
 // independent of upstream data providers (OSM, manual overrides, etc.).
 type Course struct {
@@ -53,6 +60,7 @@ type Course struct {
 	Center    Point     `json:"center"`
 	BBox      BBox      `json:"bbox"`
 	Holes     []Hole    `json:"holes"`
+	Layouts   []Layout  `json:"layouts,omitempty"`
 	Hazards   []Hazard  `json:"hazards,omitempty"`
 	TeeBoxes  []TeeBox  `json:"teeBoxes,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -82,7 +90,10 @@ type GreenYardage struct {
 type PlayState struct {
 	CourseID          string       `json:"courseId"`
 	CourseName        string       `json:"courseName"`
-	HoleNumber        int          `json:"holeNumber"`
+	LayoutID          string       `json:"layoutId,omitempty"`
+	LayoutName        string       `json:"layoutName,omitempty"`
+	HoleNumber        int          `json:"holeNumber"`   // 1-based play-order hole in active layout
+	PhysicalHole      int          `json:"physicalHole"` // underlying physical hole number in Course.Holes
 	Par               int          `json:"par,omitempty"`
 	HoleCount         int          `json:"holeCount"`
 	TeeToGreenBearing float64      `json:"teeToGreenBearing"`

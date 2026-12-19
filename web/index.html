@@ -110,12 +110,16 @@
         </button>
       </nav>
 
-      <!-- Hole Picker Popover -->
+      <!-- Hole Picker & Course Layout Popover -->
       <div class="modal-backdrop hidden" id="hole-modal">
         <div class="modal-card modal-compact">
           <div class="modal-header">
             <h2>Select Hole</h2>
             <button class="icon-close" id="btn-close-hole-modal" type="button" aria-label="Close">✕</button>
+          </div>
+          <div class="modal-section hidden" id="hole-layout-section">
+            <div class="section-label">COURSE LAYOUT</div>
+            <div class="source-pills" id="hole-layout-pills"></div>
           </div>
           <div class="hole-grid" id="hole-grid"></div>
         </div>

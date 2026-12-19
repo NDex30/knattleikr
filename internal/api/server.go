@@ -98,6 +98,11 @@ type SelectHoleRequest struct {
 	JumpToTee bool `json:"jumpToTee"`
 }
 
+type SelectLayoutRequest struct {
+	LayoutID  string `json:"layoutId"`
+	JumpToTee bool   `json:"jumpToTee"`
+}
+
 func NewServer(
 	provider gps.Provider,
 	tileProxy *tiles.Proxy,
@@ -156,6 +161,7 @@ func NewServer(
 
 	mux.HandleFunc("POST /api/v1/session/course", s.handleSelectCourse)
 	mux.HandleFunc("POST /api/v1/session/hole", s.handleSelectHole)
+	mux.HandleFunc("POST /api/v1/session/layout", s.handleSelectLayout)
 
 	if webFS != nil {
 		mux.Handle("GET /", http.FileServer(http.FS(webFS)))
@@ -439,14 +445,15 @@ func (s *Server) handleImportCourse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fix := s.gps.Latest()
-	activeHole := s.session.SetCourse(course, golf.Point{Lat: fix.Lat, Lon: fix.Lon})
-	if req.JumpToTee && s.sim != nil && activeHole != nil {
-		bearing := golf.BearingDeg(activeHole.Tee, activeHole.Green.Center)
-		s.sim.SetFix(activeHole.Tee.Lat, activeHole.Tee.Lon, &bearing, 0)
+	if activeHole := s.session.SetCourse(course, golf.Point{Lat: fix.Lat, Lon: fix.Lon}); activeHole != nil {
+		if req.JumpToTee && s.sim != nil {
+			bearing := golf.BearingDeg(activeHole.Tee, activeHole.Green.Center)
+			s.sim.SetFix(activeHole.Tee.Lat, activeHole.Tee.Lon, &bearing, 0)
+		}
 	}
 	s.broadcastSessionChange()
 
-	writeJSON(w, http.StatusOK, course)
+	writeJSON(w, http.StatusOK, s.session.ActiveCourse())
 }
 
 func (s *Server) handleActiveCourse(w http.ResponseWriter, r *http.Request) {
@@ -501,14 +508,15 @@ func (s *Server) handleSelectCourse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fix := s.gps.Latest()
-	activeHole := s.session.SetCourse(course, golf.Point{Lat: fix.Lat, Lon: fix.Lon})
-	if req.JumpToTee && s.sim != nil && activeHole != nil {
-		bearing := golf.BearingDeg(activeHole.Tee, activeHole.Green.Center)
-		s.sim.SetFix(activeHole.Tee.Lat, activeHole.Tee.Lon, &bearing, 0)
+	if activeHole := s.session.SetCourse(course, golf.Point{Lat: fix.Lat, Lon: fix.Lon}); activeHole != nil {
+		if req.JumpToTee && s.sim != nil {
+			bearing := golf.BearingDeg(activeHole.Tee, activeHole.Green.Center)
+			s.sim.SetFix(activeHole.Tee.Lat, activeHole.Tee.Lon, &bearing, 0)
+		}
 	}
 	s.broadcastSessionChange()
 
-	writeJSON(w, http.StatusOK, course)
+	writeJSON(w, http.StatusOK, s.session.ActiveCourse())
 }
 
 func (s *Server) handleSelectHole(w http.ResponseWriter, r *http.Request) {
@@ -521,6 +529,29 @@ func (s *Server) handleSelectHole(w http.ResponseWriter, r *http.Request) {
 	hole, ok := s.session.SelectHole(req.Hole)
 	if !ok {
 		http.Error(w, "hole not found in active course", http.StatusNotFound)
+		return
+	}
+
+	if req.JumpToTee && s.sim != nil {
+		bearing := golf.BearingDeg(hole.Tee, hole.Green.Center)
+		s.sim.SetFix(hole.Tee.Lat, hole.Tee.Lon, &bearing, 0)
+	}
+	s.broadcastSessionChange()
+
+	fix := s.gps.Latest()
+	writeJSON(w, http.StatusOK, s.session.Evaluate(golf.Point{Lat: fix.Lat, Lon: fix.Lon}))
+}
+
+func (s *Server) handleSelectLayout(w http.ResponseWriter, r *http.Request) {
+	var req SelectLayoutRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		http.Error(w, "invalid json payload", http.StatusBadRequest)
+		return
+	}
+
+	hole, ok := s.session.SelectLayout(req.LayoutID)
+	if !ok {
+		http.Error(w, "layout not found in active course", http.StatusNotFound)
 		return
 	}
 
@@ -646,7 +677,11 @@ func (s *Server) handleUpsertOverride(w http.ResponseWriter, r *http.Request) {
 	}
 	s.session.UpdateCourse(merged)
 	s.broadcastSessionChange()
-	writeJSON(w, http.StatusOK, merged)
+	if active := s.session.ActiveCourse(); active != nil && active.ID == merged.ID {
+		writeJSON(w, http.StatusOK, active)
+		return
+	}
+	writeJSON(w, http.StatusOK, golf.EnsureLayouts(merged))
 }
 
 func (s *Server) handleDeleteOverride(w http.ResponseWriter, r *http.Request) {
@@ -677,7 +712,11 @@ func (s *Server) handleDeleteOverride(w http.ResponseWriter, r *http.Request) {
 	}
 	s.session.UpdateCourse(merged)
 	s.broadcastSessionChange()
-	writeJSON(w, http.StatusOK, merged)
+	if active := s.session.ActiveCourse(); active != nil && active.ID == merged.ID {
+		writeJSON(w, http.StatusOK, active)
+		return
+	}
+	writeJSON(w, http.StatusOK, golf.EnsureLayouts(merged))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

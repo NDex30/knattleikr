@@ -37,7 +37,10 @@ interface GreenYardage {
 interface PlayState {
   courseId: string;
   courseName: string;
+  layoutId?: string;
+  layoutName?: string;
   holeNumber: number;
+  physicalHole: number;
   par?: number;
   holeCount: number;
   teeToGreenBearing: number;
@@ -103,11 +106,18 @@ interface TeeBox {
   polygon?: LatLon[];
 }
 
+interface CourseLayout {
+  id: string;
+  name: string;
+  holes: number[];
+}
+
 interface Course {
   id: string;
   name: string;
   center: LatLon;
   holes: Hole[];
+  layouts?: CourseLayout[];
   hazards?: Hazard[];
   teeBoxes?: TeeBox[];
 }
@@ -211,6 +221,8 @@ const btnJumpTee = document.getElementById("btn-jump-tee")!;
 const btnSimMove = document.getElementById("btn-sim-move")!;
 
 const holeModal = document.getElementById("hole-modal")!;
+const holeLayoutSection = document.getElementById("hole-layout-section")!;
+const holeLayoutPills = document.getElementById("hole-layout-pills")!;
 const holeGrid = document.getElementById("hole-grid")!;
 const btnCloseHoleModal = document.getElementById("btn-close-hole-modal")!;
 
@@ -505,7 +517,8 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
 
     // Priority 1: Pin Override Editor
     if (editMode && activeCourse && latestPlay) {
-      await savePinOverride(activeCourse.id, latestPlay.holeNumber, editTarget, clicked);
+      const physHole = latestPlay.physicalHole || latestPlay.holeNumber;
+      await savePinOverride(activeCourse.id, physHole, editTarget, clicked);
       return;
     }
 
@@ -625,9 +638,10 @@ async function savePinOverride(
 
 async function resetActiveHoleOverride() {
   if (!activeCourse || !latestPlay) return;
+  const physHole = latestPlay.physicalHole || latestPlay.holeNumber;
   try {
     const resp = await fetch(
-      `/api/v1/courses/${encodeURIComponent(activeCourse.id)}/overrides/${latestPlay.holeNumber}`,
+      `/api/v1/courses/${encodeURIComponent(activeCourse.id)}/overrides/${physHole}`,
       { method: "DELETE" }
     );
     if (!resp.ok) return;
@@ -641,12 +655,14 @@ async function resetActiveHoleOverride() {
 
 function getActiveHole(): Hole | null {
   if (!activeCourse || !latestPlay) return null;
-  return activeCourse.holes.find((h) => h.number === latestPlay!.holeNumber) ?? null;
+  const physNum = latestPlay.physicalHole || latestPlay.holeNumber;
+  return activeCourse.holes.find((h) => h.number === physNum) ?? null;
 }
 
 function activeHolePinKey(): string | null {
   if (!latestPlay) return null;
-  return `${latestPlay.courseId}:${latestPlay.holeNumber}`;
+  const physNum = latestPlay.physicalHole || latestPlay.holeNumber;
+  return `${latestPlay.courseId}:${physNum}`;
 }
 
 function getCustomPin(): LatLon | null {
@@ -979,8 +995,9 @@ function renderActiveHoleOverlays(play: PlayState | null) {
   const hole = getActiveHole();
   if (!hole) return;
 
-  // Include tee + green coords in cache key so manual pin overrides redraw immediately.
-  const key = `${play.courseId}:${play.holeNumber}:${hole.tee.lat.toFixed(6)},${hole.tee.lon.toFixed(6)}:${hole.green.center.lat.toFixed(6)},${hole.green.center.lon.toFixed(6)}`;
+  // Include physical hole + tee/green coords in cache key so layout switches & overrides redraw immediately.
+  const physNum = play.physicalHole || play.holeNumber;
+  const key = `${play.courseId}:${play.layoutId ?? ""}:${physNum}:${hole.tee.lat.toFixed(6)},${hole.tee.lon.toFixed(6)}:${hole.green.center.lat.toFixed(6)},${hole.green.center.lon.toFixed(6)}`;
   if (renderedHoleKey === key) return;
   renderedHoleKey = key;
 
@@ -1306,7 +1323,9 @@ function renderBadges(mode: string, offline: boolean) {
 async function handleTelemetry(msg: StreamMessage) {
   const prevFix = latestFix;
   const prevCourseId = latestPlay?.courseId ?? null;
+  const prevLayoutId = latestPlay?.layoutId ?? null;
   const prevHoleNum = latestPlay?.holeNumber ?? null;
+  const prevPhysHole = latestPlay?.physicalHole ?? null;
 
   latestFix = msg.fix;
   latestPlay = msg.play ?? null;
@@ -1343,7 +1362,9 @@ async function handleTelemetry(msg: StreamMessage) {
     yardageViewEl.classList.remove("hidden");
     noCourseViewEl.classList.add("hidden");
 
-    courseNameLabel.textContent = latestPlay.courseName;
+    courseNameLabel.textContent = latestPlay.layoutName
+      ? `${latestPlay.courseName} · ${latestPlay.layoutName}`
+      : latestPlay.courseName;
     holeNumLabel.textContent = `HOLE ${latestPlay.holeNumber}`;
     holeParLabel.textContent = latestPlay.par ? `PAR ${latestPlay.par}` : "";
 
@@ -1361,7 +1382,12 @@ async function handleTelemetry(msg: StreamMessage) {
     if (editMode) updateEditBarTitle();
     renderActiveHoleOverlays(latestPlay);
 
-    if (prevCourseId !== latestPlay.courseId || prevHoleNum !== latestPlay.holeNumber) {
+    if (
+      prevCourseId !== latestPlay.courseId ||
+      prevLayoutId !== (latestPlay.layoutId ?? null) ||
+      prevHoleNum !== latestPlay.holeNumber ||
+      prevPhysHole !== latestPlay.physicalHole
+    ) {
       clearMeasureOverlay();
       if (activeCourse) frameActiveHole(true);
     }
@@ -1401,28 +1427,87 @@ async function selectHole(holeNum: number, jumpToTee = false) {
   }
 }
 
+async function selectLayout(layoutId: string, jumpToTee = false) {
+  try {
+    const resp = await fetch("/api/v1/session/layout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ layoutId, jumpToTee }),
+    });
+    if (resp.ok) {
+      latestPlay = (await resp.json()) as PlayState;
+      if (!holeModal.classList.contains("hidden")) {
+        renderHolePickerContents();
+      }
+    }
+  } catch (err) {
+    console.error("selectLayout failed", err);
+  }
+}
+
 function stepHole(delta: number) {
-  if (!activeCourse || !latestPlay || activeCourse.holes.length === 0) return;
-  const idx = activeCourse.holes.findIndex((h) => h.number === latestPlay!.holeNumber);
-  if (idx < 0) return;
-  const nextIdx = (idx + delta + activeCourse.holes.length) % activeCourse.holes.length;
-  void selectHole(activeCourse.holes[nextIdx].number, isSimMode);
+  if (!latestPlay || latestPlay.holeCount <= 0) return;
+  const count = latestPlay.holeCount;
+  const nextNum = ((latestPlay.holeNumber - 1 + delta + count) % count) + 1;
+  void selectHole(nextNum, isSimMode);
+}
+
+function renderHolePickerContents() {
+  if (!activeCourse || !latestPlay) return;
+
+  const layouts = activeCourse.layouts ?? [];
+  if (layouts.length > 0) {
+    holeLayoutSection.classList.remove("hidden");
+    holeLayoutPills.innerHTML = "";
+    for (const l of layouts) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "source-pill" + (l.id === latestPlay.layoutId ? " active" : "");
+      btn.textContent = l.name;
+      btn.addEventListener("click", () => void selectLayout(l.id, isSimMode));
+      holeLayoutPills.appendChild(btn);
+    }
+  } else {
+    holeLayoutSection.classList.add("hidden");
+  }
+
+  holeGrid.innerHTML = "";
+  const activeLayout = layouts.find((l) => l.id === latestPlay!.layoutId);
+  const holesByNum = new Map<number, Hole>();
+  for (const h of activeCourse.holes) holesByNum.set(h.number, h);
+
+  if (activeLayout) {
+    activeLayout.holes.forEach((physNum, idx) => {
+      const playNum = idx + 1;
+      const hole = holesByNum.get(physNum);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "hole-grid-btn" + (playNum === latestPlay!.holeNumber ? " active" : "");
+      btn.innerHTML = `${playNum}<span>${hole?.par ? `PAR ${hole.par}` : "HOLE"}</span>`;
+      btn.addEventListener("click", () => {
+        holeModal.classList.add("hidden");
+        void selectHole(playNum, isSimMode);
+      });
+      holeGrid.appendChild(btn);
+    });
+  } else {
+    for (const h of activeCourse.holes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "hole-grid-btn" + (h.number === latestPlay.holeNumber ? " active" : "");
+      btn.innerHTML = `${h.number}<span>${h.par ? `PAR ${h.par}` : "HOLE"}</span>`;
+      btn.addEventListener("click", () => {
+        holeModal.classList.add("hidden");
+        void selectHole(h.number, isSimMode);
+      });
+      holeGrid.appendChild(btn);
+    }
+  }
 }
 
 function openHolePicker() {
   if (!activeCourse || !latestPlay) return;
-  holeGrid.innerHTML = "";
-  for (const h of activeCourse.holes) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "hole-grid-btn" + (h.number === latestPlay.holeNumber ? " active" : "");
-    btn.innerHTML = `${h.number}<span>${h.par ? `PAR ${h.par}` : "HOLE"}</span>`;
-    btn.addEventListener("click", () => {
-      holeModal.classList.add("hidden");
-      void selectHole(h.number, isSimMode);
-    });
-    holeGrid.appendChild(btn);
-  }
+  renderHolePickerContents();
   holeModal.classList.remove("hidden");
 }
 

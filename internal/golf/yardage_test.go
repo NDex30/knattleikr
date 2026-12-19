@@ -92,3 +92,70 @@ func TestSessionAutoAdvanceHysteresis(t *testing.T) {
 		t.Fatalf("expected auto-advance to hole 2 on tick 4, got hole %d", st.HoleNumber)
 	}
 }
+
+func TestOnionCreekLayoutsRoutingAndNumbering(t *testing.T) {
+	origin := Point{Lat: 30.136, Lon: -97.786}
+	holes := make([]Hole, 27)
+	for i := 0; i < 27; i++ {
+		holes[i] = Hole{
+			Number: i + 1,
+			Par:    4,
+			Tee:    fromLocalMeters(origin, vec2{x: float64(i * 40), y: 0}),
+			Green:  Green{Center: fromLocalMeters(origin, vec2{x: float64(i * 40), y: 300})},
+		}
+	}
+
+	course := Course{
+		ID:    OnionCreekClubOSMID,
+		Name:  "Onion Creek Club",
+		Holes: holes,
+	}
+
+	sess := NewSession()
+	sess.SetCourse(course, Point{})
+
+	// Default layout is North 18 (physical 1..18).
+	st := sess.Evaluate(holes[0].Tee)
+	if st.LayoutID != "north-18" || st.HoleCount != 18 || st.HoleNumber != 1 || st.PhysicalHole != 1 {
+		t.Fatalf("unexpected default Onion Creek state: %+v", st)
+	}
+
+	// Switch to Original 18 (physical 19..27, 1..4, 14..18).
+	h1, ok := sess.SelectLayout("original-18")
+	if !ok || h1.Number != 19 {
+		t.Fatalf("expected Original 18 Hole 1 to be physical hole 19, got %+v (ok=%v)", h1, ok)
+	}
+	// Hole 10 of Original 18 must be physical hole 1; Hole 14 must be physical hole 14.
+	h10, ok := sess.SelectHole(10)
+	if !ok || h10.Number != 1 {
+		t.Fatalf("expected Original 18 Hole 10 -> physical 1, got %+v", h10)
+	}
+	h14, ok := sess.SelectHole(14)
+	if !ok || h14.Number != 14 {
+		t.Fatalf("expected Original 18 Hole 14 -> physical 14, got %+v", h14)
+	}
+	st14 := sess.Evaluate(h14.Tee)
+	if st14.HoleNumber != 14 || st14.PhysicalHole != 14 || st14.HoleCount != 18 {
+		t.Fatalf("unexpected Original 18 Hole 14 state: %+v", st14)
+	}
+
+	// Switch to North Back -> Orig Front (physical 10..27).
+	nb1, ok := sess.SelectLayout("north-back-orig-front")
+	if !ok || nb1.Number != 10 {
+		t.Fatalf("expected North Back -> Orig Front Hole 1 -> physical 10, got %+v", nb1)
+	}
+	nb18, ok := sess.SelectHole(18)
+	if !ok || nb18.Number != 27 {
+		t.Fatalf("expected North Back -> Orig Front Hole 18 -> physical 27, got %+v", nb18)
+	}
+
+	// Switch to Unique 9 (physical 5..13).
+	u1, ok := sess.SelectLayout("unique-9")
+	if !ok || u1.Number != 5 {
+		t.Fatalf("expected Unique 9 Hole 1 -> physical 5, got %+v", u1)
+	}
+	stU := sess.Evaluate(u1.Tee)
+	if stU.HoleCount != 9 || stU.HoleNumber != 1 || stU.PhysicalHole != 5 {
+		t.Fatalf("unexpected Unique 9 state: %+v", stU)
+	}
+}
