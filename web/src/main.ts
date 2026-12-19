@@ -168,6 +168,7 @@ const courseNameLabel = document.getElementById("course-name-label")!;
 const rowBackEl = document.getElementById("row-back")!;
 const rowFrontEl = document.getElementById("row-front")!;
 const yardBackEl = document.getElementById("yard-back")!;
+const yardMidTagEl = document.getElementById("yard-mid-tag")!;
 const yardCenterEl = document.getElementById("yard-center")!;
 const yardFrontEl = document.getElementById("yard-front")!;
 const layupCardEl = document.getElementById("layup-card")!;
@@ -236,9 +237,14 @@ let renderedHoleKey: string | null = null;
 // Prefetch polling state per course
 const prefetchTimers = new Map<string, number>();
 
-// Tap-to-measure layup pin & floating markers
+// Tap-to-measure layup pin, draggable green pin & floating markers
 let measurePin: LatLon | null = null;
+let aimMarker: maplibregl.Marker | null = null;
+let pinMarker: maplibregl.Marker | null = null;
+const customPins = new Map<string, LatLon>();
 let toPinMarker: maplibregl.Marker | null = null;
+let toPinBadgeEl: HTMLDivElement | null = null;
+let toPinAnchor: "left" | "right" | null = null;
 let arcLabelMarkers: maplibregl.Marker[] = [];
 let fmbLabelMarkers: maplibregl.Marker[] = [];
 
@@ -446,18 +452,6 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
       filter: ["==", ["get", "leg"], "to-green"],
       paint: { "line-color": "#32d74b", "line-width": 3, "line-dasharray": [3, 2] },
     });
-    map.addLayer({
-      id: "measure-target-dot",
-      type: "circle",
-      source: "measure-lines",
-      filter: ["==", ["get", "leg"], "target"],
-      paint: {
-        "circle-radius": 8,
-        "circle-color": "#2dd4bf",
-        "circle-stroke-color": "#0b1116",
-        "circle-stroke-width": 2.5,
-      },
-    });
 
     map.addLayer({
       id: "cart-accuracy-halo",
@@ -638,44 +632,135 @@ function getActiveHole(): Hole | null {
   return activeCourse.holes.find((h) => h.number === latestPlay!.holeNumber) ?? null;
 }
 
-/**
- * Returns the Front/Mid/Back yardage to render on the green dots & badges:
- * when a tap-to-measure approach pin is placed, computes F/M/B dynamically
- * from the aim point along the approach angle; otherwise uses live cart -> green.
- */
-function getMapGreenYardage(): GreenYardage | null {
+function activeHolePinKey(): string | null {
   if (!latestPlay) return null;
-  if (measurePin) {
+  return `${latestPlay.courseId}:${latestPlay.holeNumber}`;
+}
+
+function getCustomPin(): LatLon | null {
+  const key = activeHolePinKey();
+  return key ? customPins.get(key) ?? null : null;
+}
+
+function syncClearButton() {
+  const active = measurePin != null || getCustomPin() != null;
+  btnClearPin.classList.toggle("hidden", !active);
+}
+
+/**
+ * Returns live Cart -> Green F/M/B yardage, honoring any dragged custom pin on the active hole.
+ */
+function getCartGreenYardage(): GreenYardage | null {
+  if (!latestPlay) return null;
+  const customPin = getCustomPin();
+  if (customPin && latestFix) {
     const hole = getActiveHole();
-    if (hole) {
-      return computeGreenYardage(measurePin, hole.green.center, hole.green.polygon);
-    }
-    return computeGreenYardage(measurePin, latestPlay.yardage.centerPoint);
+    return computeGreenYardage(
+      { lat: latestFix.lat, lon: latestFix.lon },
+      customPin,
+      hole?.green.polygon
+    );
   }
   return latestPlay.yardage;
 }
 
-function updateGreenFMBOverlay(yardage: GreenYardage | null) {
+/**
+ * Returns the Front/Mid/Back yardage to render on the green dots & badges:
+ * when a tap-to-measure approach pin is placed, computes F/M/B dynamically
+ * from the aim point along the approach angle to the active pin; otherwise uses live cart -> green.
+ */
+function getMapGreenYardage(): GreenYardage | null {
+  if (!latestPlay) return null;
+  const hole = getActiveHole();
+  const pinTarget = getCustomPin() ?? hole?.green.center ?? latestPlay.yardage.centerPoint;
+  if (measurePin) {
+    return computeGreenYardage(measurePin, pinTarget, hole?.green.polygon);
+  }
+  return getCartGreenYardage();
+}
+
+function updateHudYardages(yardage: GreenYardage) {
+  yardMidTagEl.textContent = getCustomPin() ? "PIN" : "MID";
+  yardCenterEl.textContent = String(yardage.centerYards);
+  if (yardage.hasFrontBack) {
+    rowBackEl.classList.remove("hidden");
+    rowFrontEl.classList.remove("hidden");
+    yardBackEl.textContent = String(yardage.backYards ?? "--");
+    yardFrontEl.textContent = String(yardage.frontYards ?? "--");
+  } else {
+    rowBackEl.classList.add("hidden");
+    rowFrontEl.classList.add("hidden");
+  }
+}
+
+function ensurePinMarker(pos: LatLon) {
+  if (pinMarker) {
+    pinMarker.setLngLat([pos.lon, pos.lat]);
+    return;
+  }
+
+  const handleEl = document.createElement("div");
+  handleEl.className = "pin-handle";
+  handleEl.title = "Drag to set today's pin position";
+  const dotEl = document.createElement("div");
+  dotEl.className = "pin-handle-dot";
+  handleEl.appendChild(dotEl);
+
+  handleEl.addEventListener("click", (ev) => ev.stopPropagation());
+
+  pinMarker = new maplibregl.Marker({
+    element: handleEl,
+    anchor: "center",
+    draggable: true,
+  })
+    .setLngLat([pos.lon, pos.lat])
+    .addTo(map);
+
+  const onPinMove = () => {
+    if (!pinMarker) return;
+    const key = activeHolePinKey();
+    if (!key) return;
+    const ll = pinMarker.getLngLat();
+    customPins.set(key, { lat: ll.lat, lon: ll.lng });
+    syncClearButton();
+
+    const cartYds = getCartGreenYardage();
+    if (cartYds) updateHudYardages(cartYds);
+
+    if (measurePin) {
+      renderMeasureOverlay(true, true);
+    } else {
+      updateGreenFMBOverlay(getMapGreenYardage(), true);
+    }
+  };
+
+  pinMarker.on("dragstart", () => handleEl.classList.add("dragging"));
+  pinMarker.on("drag", onPinMove);
+  pinMarker.on("dragend", () => {
+    handleEl.classList.remove("dragging");
+    onPinMove();
+  });
+}
+
+function updateGreenFMBOverlay(yardage: GreenYardage | null, fromPinDrag = false) {
   if (!mapLoaded) return;
   const fmbSrc = map.getSource("green-fmb-points") as maplibregl.GeoJSONSource | undefined;
   if (!fmbSrc) return;
 
   if (!yardage) {
     fmbSrc.setData(emptyFC());
+    pinMarker?.remove();
+    pinMarker = null;
     clearFMBLabels();
     return;
   }
 
-  const fmbFeatures: GeoJSON.Feature[] = [
-    {
-      type: "Feature",
-      geometry: {
-        type: "Point",
-        coordinates: [yardage.centerPoint.lon, yardage.centerPoint.lat],
-      },
-      properties: { role: "center" },
-    },
-  ];
+  if (!fromPinDrag) {
+    ensurePinMarker(yardage.centerPoint);
+  }
+
+  // Front & Back dots stay in WebGL; yellow pin dot is rendered by the draggable pinMarker.
+  const fmbFeatures: GeoJSON.Feature[] = [];
   if (yardage.hasFrontBack && yardage.frontPoint && yardage.backPoint) {
     fmbFeatures.push(
       {
@@ -862,6 +947,8 @@ function renderActiveHoleOverlays(play: PlayState | null) {
     lineSrc.setData(emptyFC());
     arcsSrc.setData(emptyFC());
     fmbSrc.setData(emptyFC());
+    pinMarker?.remove();
+    pinMarker = null;
     clearArcLabels();
     clearFMBLabels();
     renderedHoleKey = null;
@@ -968,23 +1055,80 @@ function renderActiveHoleOverlays(play: PlayState | null) {
   arcsSrc.setData({ type: "FeatureCollection", features: arcFeatures });
 }
 
-function clearMeasureOverlay() {
+function clearMeasureOverlay(resetCustomPin = false) {
   measurePin = null;
-  btnClearPin.classList.add("hidden");
+  if (resetCustomPin) {
+    const key = activeHolePinKey();
+    if (key) customPins.delete(key);
+  }
+  syncClearButton();
   layupCardEl.classList.add("hidden");
+  aimMarker?.remove();
+  aimMarker = null;
   toPinMarker?.remove();
   toPinMarker = null;
+  toPinBadgeEl = null;
+  toPinAnchor = null;
   if (mapLoaded) {
     const src = map.getSource("measure-lines") as maplibregl.GeoJSONSource | undefined;
     src?.setData(emptyFC());
+    const cartYds = getCartGreenYardage();
+    if (cartYds) updateHudYardages(cartYds);
     updateGreenFMBOverlay(getMapGreenYardage());
   }
 }
 
-function renderMeasureOverlay() {
+function ensureAimMarker(pos: LatLon) {
+  if (aimMarker) {
+    aimMarker.setLngLat([pos.lon, pos.lat]);
+    return;
+  }
+
+  const handleEl = document.createElement("div");
+  handleEl.className = "aim-handle";
+  handleEl.title = "Drag to adjust aim point";
+  const dotEl = document.createElement("div");
+  dotEl.className = "aim-handle-dot";
+  handleEl.appendChild(dotEl);
+
+  handleEl.addEventListener("click", (ev) => ev.stopPropagation());
+
+  aimMarker = new maplibregl.Marker({
+    element: handleEl,
+    anchor: "center",
+    draggable: true,
+  })
+    .setLngLat([pos.lon, pos.lat])
+    .addTo(map);
+
+  aimMarker.on("dragstart", () => {
+    handleEl.classList.add("dragging");
+  });
+
+  aimMarker.on("drag", () => {
+    if (!aimMarker) return;
+    const ll = aimMarker.getLngLat();
+    measurePin = { lat: ll.lat, lon: ll.lng };
+    renderMeasureOverlay(true);
+  });
+
+  aimMarker.on("dragend", () => {
+    handleEl.classList.remove("dragging");
+    if (!aimMarker) return;
+    const ll = aimMarker.getLngLat();
+    measurePin = { lat: ll.lat, lon: ll.lng };
+    renderMeasureOverlay(true);
+  });
+}
+
+function renderMeasureOverlay(fromAimDrag = false, fromPinDrag = false) {
   if (!mapLoaded || !measurePin || !latestFix) return;
   const src = map.getSource("measure-lines") as maplibregl.GeoJSONSource | undefined;
   if (!src) return;
+
+  if (!fromAimDrag) {
+    ensureAimMarker(measurePin);
+  }
 
   const cart: LatLon = { lat: latestFix.lat, lon: latestFix.lon };
   const toPinYds = Math.round(distanceYards(cart, measurePin));
@@ -1001,41 +1145,38 @@ function renderMeasureOverlay() {
       },
       properties: { leg: "to-pin" },
     },
-    {
-      type: "Feature",
-      geometry: {
-        type: "Point",
-        coordinates: [measurePin.lon, measurePin.lat],
-      },
-      properties: { leg: "target" },
-    },
   ];
-
-  toPinMarker?.remove();
-  const pinEl = document.createElement("div");
-  pinEl.className = "map-yard-badge to-pin";
-  pinEl.textContent = `${toPinYds} yd`;
 
   // Place the aim-point yardage cleanly to the left or right of the dot,
   // avoiding the right edge and the aim->green line.
+  const approachYardage = getMapGreenYardage();
   const pinPx = map.project([measurePin.lon, measurePin.lat]);
   const nearRightEdge = pinPx.x > map.getContainer().clientWidth - 140;
   const greenOnRight =
-    latestPlay != null &&
-    map.project([latestPlay.yardage.centerPoint.lon, latestPlay.yardage.centerPoint.lat]).x > pinPx.x + 12;
+    approachYardage != null &&
+    map.project([approachYardage.centerPoint.lon, approachYardage.centerPoint.lat]).x > pinPx.x + 12;
   const placeLeft = nearRightEdge || greenOnRight;
+  const desiredAnchor: "left" | "right" = placeLeft ? "right" : "left";
 
-  toPinMarker = new maplibregl.Marker({
-    element: pinEl,
-    anchor: placeLeft ? "right" : "left",
-    offset: placeLeft ? [-14, 0] : [14, 0],
-  })
-    .setLngLat([measurePin.lon, measurePin.lat])
-    .addTo(map);
+  if (!toPinMarker || !toPinBadgeEl || toPinAnchor !== desiredAnchor) {
+    toPinMarker?.remove();
+    toPinBadgeEl = document.createElement("div");
+    toPinBadgeEl.className = "map-yard-badge to-pin";
+    toPinAnchor = desiredAnchor;
+    toPinMarker = new maplibregl.Marker({
+      element: toPinBadgeEl,
+      anchor: desiredAnchor,
+      offset: placeLeft ? [-18, 0] : [18, 0],
+    })
+      .setLngLat([measurePin.lon, measurePin.lat])
+      .addTo(map);
+  } else {
+    toPinMarker.setLngLat([measurePin.lon, measurePin.lat]);
+  }
+  toPinBadgeEl.textContent = `${toPinYds} yd`;
 
   layupToPinEl.textContent = `${toPinYds} yd`;
 
-  const approachYardage = getMapGreenYardage();
   if (approachYardage) {
     const greenPt = approachYardage.centerPoint;
     features.push({
@@ -1051,7 +1192,7 @@ function renderMeasureOverlay() {
     });
 
     // Re-orient and update all 3 green F/M/B dots & labels from the aim point!
-    updateGreenFMBOverlay(approachYardage);
+    updateGreenFMBOverlay(approachYardage, fromPinDrag);
 
     layupToGreenEl.textContent = `${approachYardage.centerYards} yd`;
     layupCardEl.classList.remove("hidden");
@@ -1172,16 +1313,9 @@ async function handleTelemetry(msg: StreamMessage) {
     holeNumLabel.textContent = `HOLE ${latestPlay.holeNumber}`;
     holeParLabel.textContent = latestPlay.par ? `PAR ${latestPlay.par}` : "";
 
-    yardCenterEl.textContent = String(latestPlay.yardage.centerYards);
-    if (latestPlay.yardage.hasFrontBack) {
-      rowBackEl.classList.remove("hidden");
-      rowFrontEl.classList.remove("hidden");
-      yardBackEl.textContent = String(latestPlay.yardage.backYards ?? "--");
-      yardFrontEl.textContent = String(latestPlay.yardage.frontYards ?? "--");
-    } else {
-      rowBackEl.classList.add("hidden");
-      rowFrontEl.classList.add("hidden");
-    }
+    const cartYds = getCartGreenYardage();
+    if (cartYds) updateHudYardages(cartYds);
+    syncClearButton();
 
     if (editMode) updateEditBarTitle();
     renderActiveHoleOverlays(latestPlay);
@@ -1548,7 +1682,7 @@ btnNorth.addEventListener("click", () => {
   map?.easeTo({ bearing: 0, pitch: 0, duration: 250 });
 });
 
-btnClearPin.addEventListener("click", clearMeasureOverlay);
+btnClearPin.addEventListener("click", () => clearMeasureOverlay(true));
 
 btnJumpTee.addEventListener("click", () => {
   if (latestPlay) void selectHole(latestPlay.holeNumber, true);

@@ -511,6 +511,70 @@ body,
   color: #ccfbf1;
 }
 
+/* Touch-friendly draggable aim point handle (48x48px hit zone around teal dot) */
+.aim-handle {
+  width: 48px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+}
+
+.aim-handle:active,
+.aim-handle.dragging {
+  cursor: grabbing;
+}
+
+.aim-handle-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #2dd4bf;
+  border: 2.5px solid #0b1116;
+  box-shadow: 0 0 0 6px rgba(45, 212, 191, 0.28);
+  transition: transform 100ms ease, box-shadow 100ms ease;
+}
+
+.aim-handle:active .aim-handle-dot,
+.aim-handle.dragging .aim-handle-dot {
+  transform: scale(1.25);
+  box-shadow: 0 0 0 11px rgba(45, 212, 191, 0.34);
+}
+
+/* Touch-friendly draggable green pin handle (44x44px hit zone around yellow dot) */
+.pin-handle {
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+}
+
+.pin-handle:active,
+.pin-handle.dragging {
+  cursor: grabbing;
+}
+
+.pin-handle-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent-yellow);
+  border: 2px solid #0b1116;
+  box-shadow: 0 0 0 5px rgba(255, 214, 10, 0.28);
+  transition: transform 100ms ease, box-shadow 100ms ease;
+}
+
+.pin-handle:active .pin-handle-dot,
+.pin-handle.dragging .pin-handle-dot {
+  transform: scale(1.3);
+  box-shadow: 0 0 0 10px rgba(255, 214, 10, 0.35);
+}
+
 .map-yard-badge.arc-label {
   background: rgba(10, 14, 18, 0.72);
   border-color: rgba(255, 255, 255, 0.45);

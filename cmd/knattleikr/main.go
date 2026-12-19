@@ -36,6 +36,13 @@ func main() {
 	)
 	flag.Parse()
 
+	customSimCoords := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "sim-lat" || f.Name == "sim-lon" {
+			customSimCoords = true
+		}
+	})
+
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	var provider gps.Provider
@@ -93,8 +100,15 @@ func main() {
 	// Auto-load the most recently used cached course on boot for immediate play.
 	if cached, err := courseStore.ListCourses(context.Background()); err == nil && len(cached) > 0 {
 		if latestCourse, err := courseStore.GetCourseWithOverrides(context.Background(), cached[0].ID); err == nil {
-			fix := provider.Latest()
-			session.SetCourse(latestCourse, golf.Point{Lat: fix.Lat, Lon: fix.Lon})
+			if sim, ok := provider.(*gps.SimProvider); ok && !customSimCoords {
+				if hole1 := session.SetCourse(latestCourse, golf.Point{}); hole1 != nil {
+					bearing := golf.BearingDeg(hole1.Tee, hole1.Green.Center)
+					sim.SetFix(hole1.Tee.Lat, hole1.Tee.Lon, &bearing, 0)
+				}
+			} else {
+				fix := provider.Latest()
+				session.SetCourse(latestCourse, golf.Point{Lat: fix.Lat, Lon: fix.Lon})
+			}
 			logger.Info("auto-loaded cached course", "course", latestCourse.Name, "holes", len(latestCourse.Holes))
 		}
 	}
