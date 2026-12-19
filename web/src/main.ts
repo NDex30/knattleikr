@@ -124,6 +124,7 @@ interface OSMCandidate {
   osmType: string;
   osmId: number;
   name: string;
+  location?: string;
   center: LatLon;
   bbox?: BBox;
   distanceM: number;
@@ -234,8 +235,11 @@ let latestPlay: PlayState | null = null;
 let activeCourse: Course | null = null;
 let renderedHoleKey: string | null = null;
 
-// Prefetch polling state per course
+// Prefetch polling & course search debounce state
 const prefetchTimers = new Map<string, number>();
+let searchDebounceTimer: number | null = null;
+let searchAbortController: AbortController | null = null;
+let cachedNearbyCandidates: OSMCandidate[] = [];
 
 // Tap-to-measure layup pin, draggable green pin & floating markers
 let measurePin: LatLon | null = null;
@@ -1568,6 +1572,57 @@ async function refreshSavedCourses() {
   }
 }
 
+function renderCandidateList(candidates: OSMCandidate[]) {
+  nearbyCoursesList.innerHTML = "";
+  for (const c of candidates.slice(0, 12)) {
+    const miles = (c.distanceM / 1609.344).toFixed(1);
+    const meta = c.location ? `${c.location} · ${miles} mi` : `${miles} mi from map center`;
+    const row = document.createElement("div");
+    row.className = "course-item";
+    row.innerHTML = `
+      <div class="course-item-row">
+        <div class="course-item-info">
+          <div class="course-item-name">${escapeHtml(c.name)}</div>
+          <div class="course-item-meta">${escapeHtml(meta)}</div>
+        </div>
+        <div class="course-item-actions">
+          <button class="item-btn" type="button">IMPORT</button>
+        </div>
+      </div>`;
+
+    const btn = row.querySelector("button")!;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "IMPORTING…";
+      osmStatusEl.textContent = `Importing ${c.name} from OpenStreetMap…`;
+      try {
+        const impResp = await fetch("/api/v1/courses/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            osmType: c.osmType,
+            osmId: c.osmId,
+            name: c.name,
+            bbox: c.bbox,
+            jumpToTee: isSimMode,
+          }),
+        });
+        if (!impResp.ok) throw new Error(await impResp.text());
+        activeCourse = (await impResp.json()) as Course;
+        renderedHoleKey = null;
+        renderCourseOverlays();
+        closeCoursesModal();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "RETRY";
+        osmStatusEl.textContent = `Import failed: ${String(err)}`;
+      }
+    });
+
+    nearbyCoursesList.appendChild(row);
+  }
+}
+
 async function searchNearbyOSM() {
   if (isOffline) {
     osmStatusEl.textContent = "Offline mode active — reconnect to search OpenStreetMap.";
@@ -1575,13 +1630,16 @@ async function searchNearbyOSM() {
     return;
   }
 
+  searchAbortController?.abort();
+  const controller = new AbortController();
+  searchAbortController = controller;
+
   const center = map.getCenter();
   const q = inputCourseQuery.value.trim();
   osmStatusEl.textContent = q
     ? `Searching OpenStreetMap for "${q}"…`
     : "Searching OpenStreetMap near map center…";
   osmStatusEl.classList.remove("hidden");
-  nearbyCoursesList.innerHTML = "";
 
   try {
     const params = new URLSearchParams({
@@ -1590,67 +1648,67 @@ async function searchNearbyOSM() {
       radius: "25000",
     });
     if (q) params.set("q", q);
-    const resp = await fetch(`/api/v1/courses/nearby?${params.toString()}`);
+    const resp = await fetch(`/api/v1/courses/nearby?${params.toString()}`, {
+      signal: controller.signal,
+    });
     if (!resp.ok) {
       const txt = await resp.text();
       throw new Error(txt || `HTTP ${resp.status}`);
     }
     const candidates = (await resp.json()) as OSMCandidate[];
+    if (controller.signal.aborted) return;
+
+    if (!q) {
+      cachedNearbyCandidates = candidates;
+    }
+
     if (candidates.length === 0) {
-      osmStatusEl.textContent = "No golf courses found. Try another name or pan the map and search again.";
+      nearbyCoursesList.innerHTML = "";
+      osmStatusEl.textContent = q
+        ? `No golf courses matching "${q}".`
+        : "No golf courses found in map area. Type a course name or pan the map.";
       return;
     }
 
     osmStatusEl.textContent = `Found ${candidates.length} course${candidates.length === 1 ? "" : "s"}:`;
-    for (const c of candidates.slice(0, 12)) {
-      const miles = (c.distanceM / 1609.344).toFixed(1);
-      const row = document.createElement("div");
-      row.className = "course-item";
-      row.innerHTML = `
-        <div class="course-item-row">
-          <div class="course-item-info">
-            <div class="course-item-name">${escapeHtml(c.name)}</div>
-            <div class="course-item-meta">${miles} mi from map center</div>
-          </div>
-          <div class="course-item-actions">
-            <button class="item-btn" type="button">IMPORT</button>
-          </div>
-        </div>`;
-
-      const btn = row.querySelector("button")!;
-      btn.addEventListener("click", async () => {
-        btn.disabled = true;
-        btn.textContent = "IMPORTING…";
-        osmStatusEl.textContent = `Importing ${c.name} from OpenStreetMap…`;
-        try {
-          const impResp = await fetch("/api/v1/courses/import", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              osmType: c.osmType,
-              osmId: c.osmId,
-              name: c.name,
-              bbox: c.bbox,
-              jumpToTee: isSimMode,
-            }),
-          });
-          if (!impResp.ok) throw new Error(await impResp.text());
-          activeCourse = (await impResp.json()) as Course;
-          renderedHoleKey = null;
-          renderCourseOverlays();
-          coursesModal.classList.add("hidden");
-        } catch (err) {
-          btn.disabled = false;
-          btn.textContent = "RETRY";
-          osmStatusEl.textContent = `Import failed: ${String(err)}`;
-        }
-      });
-
-      nearbyCoursesList.appendChild(row);
-    }
+    renderCandidateList(candidates);
   } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      return;
+    }
     osmStatusEl.textContent = `Search failed: ${String(err)}`;
   }
+}
+
+function handleCourseQueryInput() {
+  const q = inputCourseQuery.value.trim();
+
+  // Instant client-side filter over any loaded nearby courses while remote search debounces.
+  if (cachedNearbyCandidates.length > 0) {
+    const lower = q.toLowerCase();
+    const localMatches = lower
+      ? cachedNearbyCandidates.filter(
+          (c) =>
+            c.name.toLowerCase().includes(lower) ||
+            (c.location && c.location.toLowerCase().includes(lower))
+        )
+      : cachedNearbyCandidates;
+    if (localMatches.length > 0) {
+      renderCandidateList(localMatches);
+    }
+  }
+
+  if (searchDebounceTimer !== null) {
+    window.clearTimeout(searchDebounceTimer);
+  }
+  if (isOffline) return;
+
+  // Avoid noisy 1-character remote searches; query immediately once cleared or >= 2 chars.
+  if (q.length === 1) return;
+  searchDebounceTimer = window.setTimeout(() => {
+    searchDebounceTimer = null;
+    void searchNearbyOSM();
+  }, 250);
 }
 
 function escapeHtml(s: string): string {
@@ -1720,6 +1778,11 @@ btnCloseHoleModal.addEventListener("click", () => holeModal.classList.add("hidde
 
 const closeCoursesModal = () => {
   coursesModal.classList.add("hidden");
+  searchAbortController?.abort();
+  if (searchDebounceTimer !== null) {
+    window.clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
   for (const id of Array.from(prefetchTimers.keys())) stopPrefetchPoll(id);
 };
 
@@ -1727,17 +1790,25 @@ const openCoursesModal = () => {
   renderTileSourcePills();
   coursesModal.classList.remove("hidden");
   void refreshSavedCourses();
+  if (!isOffline && cachedNearbyCandidates.length === 0 && inputCourseQuery.value.trim() === "") {
+    void searchNearbyOSM();
+  }
 };
 btnCourses.addEventListener("click", openCoursesModal);
 btnFindCourseCta.addEventListener("click", () => {
   openCoursesModal();
-  void searchNearbyOSM();
+  if (cachedNearbyCandidates.length === 0) void searchNearbyOSM();
 });
 btnCloseCourses.addEventListener("click", closeCoursesModal);
 btnSearchOsm.addEventListener("click", () => void searchNearbyOSM());
+inputCourseQuery.addEventListener("input", handleCourseQueryInput);
 inputCourseQuery.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
     e.preventDefault();
+    if (searchDebounceTimer !== null) {
+      window.clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
     void searchNearbyOSM();
   }
 });

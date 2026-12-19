@@ -125,7 +125,7 @@ func main() {
 		}
 	}
 
-	osmClient := osm.NewClient("", "")
+	osmClient := osm.NewClient("", "", "")
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           api.NewServer(provider, tileProxy, courseStore, osmClient, session, selectedTileSource, staticFS, logger),

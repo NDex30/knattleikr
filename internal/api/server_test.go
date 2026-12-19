@@ -73,7 +73,7 @@ func TestHealthSimFixCourseSelectionAndWebSocketStream(t *testing.T) {
 
 	sim := gps.NewSimProvider(30.2896, -97.7756)
 	sess := golf.NewSession()
-	srv := httptest.NewServer(NewServer(sim, tileProxy, courseStore, osm.NewClient("", ""), sess, "esri", nil, nil))
+	srv := httptest.NewServer(NewServer(sim, tileProxy, courseStore, osm.NewClient("", "", ""), sess, "esri", nil, nil))
 	defer srv.Close()
 
 	// 1. Tile endpoint caches MISS then HIT.
@@ -251,7 +251,7 @@ func TestHealthSimFixCourseSelectionAndWebSocketStream(t *testing.T) {
 	}
 	defer offlineProxy.Close()
 
-	offlineSrv := httptest.NewServer(NewServer(sim, offlineProxy, courseStore, osm.NewClient("", ""), sess, "esri", nil, nil))
+	offlineSrv := httptest.NewServer(NewServer(sim, offlineProxy, courseStore, osm.NewClient("", "", ""), sess, "esri", nil, nil))
 	defer offlineSrv.Close()
 
 	missResp, err := http.Get(offlineSrv.URL + "/api/v1/tiles/esri/18/59868/108642")

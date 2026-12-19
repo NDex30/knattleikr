@@ -74,6 +74,15 @@ func TestClientSearchAndImportViaMockAPIs(t *testing.T) {
 				"category":"leisure","type":"golf_course","name":"Mock Golf Club",
 				"boundingbox":["30.285","30.295","-97.780","-97.770"]
 			}]`))
+		case r.URL.Path == "/api/":
+			_, _ = w.Write([]byte(`{"features":[{
+				"geometry":{"coordinates":[-97.7869,30.1366]},
+				"properties":{
+					"osm_type":"R","osm_id":12256109,"name":"Onion Creek Club",
+					"city":"Austin","state":"Texas",
+					"extent":[-97.7944,30.1438,-97.7757,30.1293]
+				}
+			}]}`))
 		case strings.HasPrefix(r.URL.Path, "/api/0.6/map.json"):
 			_, _ = w.Write([]byte(`{"elements":[
 				{"type":"node","id":1,"lat":30.289,"lon":-97.775},
@@ -86,13 +95,25 @@ func TestClientSearchAndImportViaMockAPIs(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewClient(srv.URL, srv.URL)
+	client := NewClient(srv.URL, srv.URL, srv.URL)
 	candidates, err := client.SearchNearby(context.Background(), 30.29, -97.775, 5000, "")
 	if err != nil {
-		t.Fatalf("SearchNearby: %v", err)
+		t.Fatalf("SearchNearby blank: %v", err)
 	}
 	if len(candidates) != 1 || candidates[0].Name != "Mock Golf Club" || candidates[0].BBox == nil {
-		t.Fatalf("unexpected candidates: %+v", candidates)
+		t.Fatalf("unexpected nearby candidates: %+v", candidates)
+	}
+
+	// Non-empty prefix query must route through Photon autocomplete and unpack extent properly.
+	typed, err := client.SearchNearby(context.Background(), 30.1366, -97.7869, 5000, "Onion")
+	if err != nil {
+		t.Fatalf("SearchNearby typed: %v", err)
+	}
+	if len(typed) != 1 || typed[0].OSMType != "relation" || typed[0].OSMID != 12256109 || typed[0].Location != "Austin, Texas" {
+		t.Fatalf("unexpected photon candidates: %+v", typed)
+	}
+	if typed[0].BBox == nil || typed[0].BBox.MinLat > typed[0].BBox.MaxLat {
+		t.Fatalf("invalid unpacked photon bbox: %+v", typed[0].BBox)
 	}
 
 	course, err := client.ImportCourse(context.Background(), "way", 77, candidates[0].Name, candidates[0].BBox)

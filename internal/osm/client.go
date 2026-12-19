@@ -19,36 +19,44 @@ import (
 
 const (
 	DefaultNominatimURL = "https://nominatim.openstreetmap.org"
+	DefaultPhotonURL    = "https://photon.komoot.io"
 	DefaultOSMAPIURL    = "https://api.openstreetmap.org"
 )
 
-// Candidate represents a golf course discovered via OpenStreetMap / Nominatim.
+// Candidate represents a golf course discovered via OpenStreetMap (Photon / Nominatim).
 type Candidate struct {
 	ID        string     `json:"id"` // e.g. "osm:way:12345"
 	OSMType   string     `json:"osmType"`
 	OSMID     int64      `json:"osmId"`
 	Name      string     `json:"name"`
+	Location  string     `json:"location,omitempty"`
 	Center    golf.Point `json:"center"`
 	BBox      *golf.BBox `json:"bbox,omitempty"`
 	DistanceM float64    `json:"distanceM"`
 }
 
-// Client discovers golf courses via Nominatim and imports their full geometry via OSM API v0.6.
+// Client discovers golf courses via Photon (typeahead) & Nominatim (nearby bbox),
+// and imports full geometry via OSM API v0.6.
 type Client struct {
 	nominatimURL string
+	photonURL    string
 	osmAPIURL    string
 	http         *http.Client
 }
 
-func NewClient(nominatimURL, osmAPIURL string) *Client {
+func NewClient(nominatimURL, photonURL, osmAPIURL string) *Client {
 	if nominatimURL == "" {
 		nominatimURL = DefaultNominatimURL
+	}
+	if photonURL == "" {
+		photonURL = DefaultPhotonURL
 	}
 	if osmAPIURL == "" {
 		osmAPIURL = DefaultOSMAPIURL
 	}
 	return &Client{
 		nominatimURL: strings.TrimRight(nominatimURL, "/"),
+		photonURL:    strings.TrimRight(photonURL, "/"),
 		osmAPIURL:    strings.TrimRight(osmAPIURL, "/"),
 		http: &http.Client{
 			Timeout: 20 * time.Second,
@@ -68,9 +76,137 @@ type nominatimResult struct {
 	BoundingBox []string `json:"boundingbox"` // [minLat, maxLat, minLon, maxLon]
 }
 
-// SearchNearby queries Nominatim for golf courses near (lat, lon) within radiusM meters.
-// If query is non-empty, searches for matching courses (biased around lat/lon).
+type photonResponse struct {
+	Features []photonFeature `json:"features"`
+}
+
+type photonFeature struct {
+	Geometry struct {
+		Coordinates []float64 `json:"coordinates"` // [lon, lat]
+	} `json:"geometry"`
+	Properties struct {
+		OSMType string    `json:"osm_type"` // "W", "R", "N"
+		OSMID   int64     `json:"osm_id"`
+		Name    string    `json:"name"`
+		City    string    `json:"city"`
+		State   string    `json:"state"`
+		Country string    `json:"country"`
+		Extent  []float64 `json:"extent"` // [minLon, maxLat, maxLon, minLat]
+	} `json:"properties"`
+}
+
+// SearchNearby discovers golf courses near (lat, lon).
+// When query is non-empty, uses Photon's fast prefix autocomplete filtered to leisure=golf_course.
+// When query is blank, uses Nominatim bounded to the surrounding radius.
 func (c *Client) SearchNearby(ctx context.Context, lat, lon float64, radiusM int, query string) ([]Candidate, error) {
+	if q := strings.TrimSpace(query); q != "" {
+		return c.searchPhoton(ctx, lat, lon, q)
+	}
+	return c.searchNominatimNearby(ctx, lat, lon, radiusM)
+}
+
+func (c *Client) searchPhoton(ctx context.Context, lat, lon float64, query string) ([]Candidate, error) {
+	params := url.Values{}
+	params.Set("q", query)
+	params.Set("osm_tag", "leisure:golf_course")
+	params.Set("lat", fmt.Sprintf("%.5f", lat))
+	params.Set("lon", fmt.Sprintf("%.5f", lon))
+	params.Set("limit", "20")
+
+	endpoint := c.photonURL + "/api/?" + params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "knattleikr/0.3 (personal golf GPS dashboard)")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("photon request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("photon status %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
+	}
+
+	var parsed photonResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("decode photon response: %w", err)
+	}
+
+	origin := golf.Point{Lat: lat, Lon: lon}
+	seen := make(map[string]bool)
+	results := make([]Candidate, 0, len(parsed.Features))
+
+	for _, f := range parsed.Features {
+		var osmType string
+		switch strings.ToUpper(f.Properties.OSMType) {
+		case "W":
+			osmType = "way"
+		case "R":
+			osmType = "relation"
+		default:
+			continue
+		}
+		if f.Properties.OSMID <= 0 || len(f.Geometry.Coordinates) < 2 {
+			continue
+		}
+		id := fmt.Sprintf("osm:%s:%d", osmType, f.Properties.OSMID)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+
+		name := strings.TrimSpace(f.Properties.Name)
+		if name == "" {
+			continue
+		}
+		center := golf.Point{
+			Lat: f.Geometry.Coordinates[1],
+			Lon: f.Geometry.Coordinates[0],
+		}
+
+		var bbox *golf.BBox
+		if len(f.Properties.Extent) == 4 {
+			e := f.Properties.Extent
+			bbox = &golf.BBox{
+				MinLon: math.Min(e[0], e[2]),
+				MaxLon: math.Max(e[0], e[2]),
+				MinLat: math.Min(e[1], e[3]),
+				MaxLat: math.Max(e[1], e[3]),
+			}
+		}
+
+		locParts := make([]string, 0, 2)
+		if f.Properties.City != "" {
+			locParts = append(locParts, f.Properties.City)
+		}
+		if f.Properties.State != "" {
+			locParts = append(locParts, f.Properties.State)
+		}
+
+		results = append(results, Candidate{
+			ID:        id,
+			OSMType:   osmType,
+			OSMID:     f.Properties.OSMID,
+			Name:      name,
+			Location:  strings.Join(locParts, ", "),
+			Center:    center,
+			BBox:      bbox,
+			DistanceM: golf.DistanceMeters(origin, center),
+		})
+	}
+
+	sort.Slice(results, func(i, j int) bool {
+		return results[i].DistanceM < results[j].DistanceM
+	})
+	return results, nil
+}
+
+func (c *Client) searchNominatimNearby(ctx context.Context, lat, lon float64, radiusM int) ([]Candidate, error) {
 	if radiusM <= 0 {
 		radiusM = 20000
 	}
@@ -92,14 +228,8 @@ func (c *Client) SearchNearby(ctx context.Context, lat, lon float64, radiusM int
 	params.Set("format", "jsonv2")
 	params.Set("limit", "25")
 	params.Set("viewbox", viewbox)
-
-	q := strings.TrimSpace(query)
-	if q == "" {
-		params.Set("q", "golf course")
-		params.Set("bounded", "1")
-	} else {
-		params.Set("q", q)
-	}
+	params.Set("q", "golf course")
+	params.Set("bounded", "1")
 
 	endpoint := c.nominatimURL + "/search?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
