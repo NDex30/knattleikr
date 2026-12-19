@@ -26,7 +26,8 @@ func main() {
 	var (
 		addr       = flag.String("addr", ":8080", "HTTP listen address")
 		dataDir    = flag.String("data-dir", "./data", "directory for SQLite caches and course data")
-		gpsMode    = flag.String("gps", "sim", "GPS provider mode: sim")
+		gpsMode    = flag.String("gps", "sim", "GPS provider mode: sim or gpsd")
+		gpsdAddr   = flag.String("gpsd-addr", gps.DefaultGPSDAddr, "gpsd TCP address when -gps=gpsd")
 		simLat     = flag.Float64("sim-lat", gps.DefaultSimLat, "initial simulated GPS latitude")
 		simLon     = flag.Float64("sim-lon", gps.DefaultSimLon, "initial simulated GPS longitude")
 		tileSource = flag.String("tile-source", "esri", "default satellite tile source: esri (z19), usgs (z16), or local-<name>")
@@ -45,12 +46,17 @@ func main() {
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	var provider gps.Provider
 	switch *gpsMode {
 	case "sim":
 		provider = gps.NewSimProvider(*simLat, *simLon)
+	case "gpsd":
+		provider = gps.NewGPSDProvider(ctx, *gpsdAddr, logger)
 	default:
-		logger.Error("unsupported gps mode", "mode", *gpsMode)
+		logger.Error("unsupported gps mode (want sim or gpsd)", "mode", *gpsMode)
 		os.Exit(1)
 	}
 
@@ -131,9 +137,6 @@ func main() {
 		Handler:           api.NewServer(provider, tileProxy, courseStore, osmClient, session, selectedTileSource, staticFS, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	go func() {
 		logger.Info("knattleikr server listening",

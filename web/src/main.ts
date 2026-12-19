@@ -763,6 +763,13 @@ function updateGreenFMBOverlay(yardage: GreenYardage | null, fromPinDrag = false
     ensurePinMarker(yardage.centerPoint);
   }
 
+  const hasUsableDistance = measurePin != null || (latestFix != null && latestFix.fixMode >= 2);
+  if (!hasUsableDistance) {
+    fmbSrc.setData(emptyFC());
+    clearFMBLabels();
+    return;
+  }
+
   // Front & Back dots stay in WebGL; yellow pin dot is rendered by the draggable pinMarker.
   const fmbFeatures: GeoJSON.Feature[] = [];
   if (yardage.hasFrontBack && yardage.frontPoint && yardage.backPoint) {
@@ -1239,6 +1246,10 @@ function updateCartMarker(fix: GPSFix) {
   if (!mapLoaded) return;
   const src = map.getSource("cart-position") as maplibregl.GeoJSONSource | undefined;
   if (!src) return;
+  if (fix.fixMode < 2) {
+    src.setData(emptyFC());
+    return;
+  }
   src.setData({
     type: "FeatureCollection",
     features: [
@@ -1291,11 +1302,14 @@ async function handleTelemetry(msg: StreamMessage) {
   btnOpenPinEditor.classList.toggle("hidden", !latestPlay);
   renderBadges(msg.mode, msg.offline);
 
+  const hasFix = msg.fix.fixMode >= 2;
   const accYds = (msg.fix.accuracyM * METERS_TO_YARDS).toFixed(1);
   const fixLabel = msg.fix.fixMode >= 3 ? "3D" : msg.fix.fixMode === 2 ? "2D" : "NO FIX";
-  gpsStatusEl.textContent = `${fixLabel} · ±${accYds} yd`;
-  accReadoutEl.textContent = `±${accYds} yd`;
-  coordsReadoutEl.textContent = `${msg.fix.lat.toFixed(5)}, ${msg.fix.lon.toFixed(5)}`;
+  gpsStatusEl.textContent = hasFix ? `${fixLabel} · ±${accYds} yd` : "NO FIX · Searching…";
+  accReadoutEl.textContent = hasFix ? `±${accYds} yd` : "-- yd";
+  coordsReadoutEl.textContent = hasFix
+    ? `${msg.fix.lat.toFixed(5)}, ${msg.fix.lon.toFixed(5)}`
+    : "Waiting for GPS lock…";
 
   if (latestPlay && latestPlay.courseId !== activeCourse?.id) {
     activeCourse = await fetchActiveCourse();
@@ -1318,7 +1332,14 @@ async function handleTelemetry(msg: StreamMessage) {
     holeParLabel.textContent = latestPlay.par ? `PAR ${latestPlay.par}` : "";
 
     const cartYds = getCartGreenYardage();
-    if (cartYds) updateHudYardages(cartYds);
+    if (!hasFix) {
+      yardMidTagEl.textContent = getCustomPin() ? "PIN" : "MID";
+      yardCenterEl.textContent = "--";
+      yardBackEl.textContent = "--";
+      yardFrontEl.textContent = "--";
+    } else if (cartYds) {
+      updateHudYardages(cartYds);
+    }
     syncClearButton();
 
     if (editMode) updateEditBarTitle();
@@ -1344,10 +1365,10 @@ async function handleTelemetry(msg: StreamMessage) {
     hasCenteredOnce = true;
     if (latestPlay && activeCourse) {
       frameActiveHole(true);
-    } else {
+    } else if (hasFix) {
       map.jumpTo({ center: [msg.fix.lon, msg.fix.lat], zoom: 16.5 });
     }
-  } else if (followCart && moved) {
+  } else if (followCart && hasFix && moved) {
     map.easeTo({ center: [msg.fix.lon, msg.fix.lat], duration: 300 });
   }
 }
@@ -1873,9 +1894,12 @@ async function bootstrap() {
     }
   }
 
-  const center: [number, number] = health?.fix
-    ? [health.fix.lon, health.fix.lat]
-    : [-97.7756, 30.2896];
+  const center: [number, number] =
+    health?.fix && health.fix.fixMode >= 2
+      ? [health.fix.lon, health.fix.lat]
+      : existingCourse
+        ? [existingCourse.center.lon, existingCourse.center.lat]
+        : [-97.7756, 30.2896];
   if (health) {
     tileStatusEl.textContent = `Cached: ${health.cachedTiles}`;
   }

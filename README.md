@@ -26,6 +26,9 @@ Open `http://localhost:8080` in your browser:
 ### Useful Flags
 
 ```bash
+# Run with real gpsd GNSS daemon (Raspberry Pi 5 / Linux with USB GPS receiver)
+./bin/knattleikr -gps gpsd -gpsd-addr 127.0.0.1:2947
+
 # Run cache-only offline mode (verifies cached courses + tiles work with zero network)
 ./bin/knattleikr -offline
 
