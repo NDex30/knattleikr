@@ -82,6 +82,133 @@ export function circleRing(
   return coords;
 }
 
-export function midpoint(a: LatLon, b: LatLon): [number, number] {
-  return [(a.lon + b.lon) / 2, (a.lat + b.lat) / 2];
+export interface ComputedGreenYardage {
+  frontYards?: number;
+  centerYards: number;
+  backYards?: number;
+  hasFrontBack: boolean;
+  frontPoint?: LatLon;
+  centerPoint: LatLon;
+  backPoint?: LatLon;
+}
+
+interface Vec2 {
+  x: number;
+  y: number;
+}
+
+function toLocalMeters(origin: LatLon, p: LatLon): Vec2 {
+  const metersPerDegLat = EARTH_RADIUS_M * DEG_TO_RAD;
+  const metersPerDegLon = metersPerDegLat * Math.cos(origin.lat * DEG_TO_RAD);
+  return {
+    x: (p.lon - origin.lon) * metersPerDegLon,
+    y: (p.lat - origin.lat) * metersPerDegLat,
+  };
+}
+
+function fromLocalMeters(origin: LatLon, v: Vec2): LatLon {
+  const metersPerDegLat = EARTH_RADIUS_M * DEG_TO_RAD;
+  const metersPerDegLon = metersPerDegLat * Math.cos(origin.lat * DEG_TO_RAD);
+  return {
+    lat: origin.lat + v.y / metersPerDegLat,
+    lon: origin.lon + v.x / metersPerDegLon,
+  };
+}
+
+/**
+ * Computes dynamic Front / Center / Back yardages and edge points along the
+ * line of approach from pos through greenCenter (mirrors internal/golf/yardage.go).
+ */
+export function computeGreenYardage(
+  pos: LatLon,
+  greenCenter: LatLon,
+  polygon?: LatLon[]
+): ComputedGreenYardage {
+  const centerM = distanceMeters(pos, greenCenter);
+  const res: ComputedGreenYardage = {
+    centerYards: Math.round(centerM * METERS_TO_YARDS),
+    centerPoint: greenCenter,
+    hasFrontBack: false,
+  };
+
+  if (!polygon || polygon.length < 3) {
+    return res;
+  }
+
+  const pLocal = toLocalMeters(greenCenter, pos);
+  const dist = Math.hypot(pLocal.x, pLocal.y);
+  if (dist < 0.5) {
+    let maxR = 0;
+    for (const pt of polygon) {
+      const v = toLocalMeters(greenCenter, pt);
+      maxR = Math.max(maxR, Math.hypot(v.x, v.y));
+    }
+    return {
+      frontYards: 0,
+      centerYards: 0,
+      backYards: Math.round(maxR * METERS_TO_YARDS),
+      hasFrontBack: true,
+      frontPoint: greenCenter,
+      centerPoint: greenCenter,
+    };
+  }
+
+  const u: Vec2 = { x: -pLocal.x / dist, y: -pLocal.y / dist };
+  const cross = (a: Vec2, b: Vec2) => a.x * b.y - a.y * b.x;
+  const dot = (a: Vec2, b: Vec2) => a.x * b.x + a.y * b.y;
+
+  let minT = Infinity;
+  let maxT = -Infinity;
+  let hits = 0;
+
+  for (let i = 0; i < polygon.length; i++) {
+    const a = toLocalMeters(greenCenter, polygon[i]);
+    const b = toLocalMeters(greenCenter, polygon[(i + 1) % polygon.length]);
+    if (a.x === b.x && a.y === b.y) continue;
+    const v: Vec2 = { x: b.x - a.x, y: b.y - a.y };
+    const denom = cross(u, v);
+    if (Math.abs(denom) < 1e-9) continue;
+    const w: Vec2 = { x: a.x - pLocal.x, y: a.y - pLocal.y };
+    const t = cross(w, v) / denom;
+    const s = cross(w, u) / denom;
+    if (s >= -1e-6 && s <= 1 + 1e-6) {
+      if (t < minT) minT = t;
+      if (t > maxT) maxT = t;
+      hits++;
+    }
+  }
+
+  if (hits < 2 || maxT - minT < 1.0) {
+    minT = Infinity;
+    maxT = -Infinity;
+    for (const pt of polygon) {
+      const v = toLocalMeters(greenCenter, pt);
+      const proj = dot({ x: v.x - pLocal.x, y: v.y - pLocal.y }, u);
+      if (proj < minT) minT = proj;
+      if (proj > maxT) maxT = proj;
+    }
+  }
+
+  if (!Number.isFinite(minT) || !Number.isFinite(maxT)) {
+    return res;
+  }
+
+  const frontT = Math.max(0, minT);
+  const backT = Math.max(frontT, maxT);
+
+  return {
+    frontYards: Math.round(frontT * METERS_TO_YARDS),
+    centerYards: res.centerYards,
+    backYards: Math.round(backT * METERS_TO_YARDS),
+    hasFrontBack: true,
+    frontPoint: fromLocalMeters(greenCenter, {
+      x: pLocal.x + frontT * u.x,
+      y: pLocal.y + frontT * u.y,
+    }),
+    centerPoint: greenCenter,
+    backPoint: fromLocalMeters(greenCenter, {
+      x: pLocal.x + backT * u.x,
+      y: pLocal.y + backT * u.y,
+    }),
+  };
 }

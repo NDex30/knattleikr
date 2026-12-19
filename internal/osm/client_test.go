@@ -27,10 +27,16 @@ func TestNormalizeOSMElementsFlipsReversedHoleAndMatchesGreen(t *testing.T) {
 		{Type: "node", ID: 7, Lat: 30.2918, Lon: -97.7752},
 		{Type: "node", ID: 8, Lat: 30.2918, Lon: -97.7751},
 		{Type: "node", ID: 9, Lat: 30.2919, Lon: -97.7751},
+		// Tee box nodes
+		{Type: "node", ID: 10, Lat: 30.2894, Lon: -97.7751},
+		{Type: "node", ID: 11, Lat: 30.2894, Lon: -97.7749},
+		{Type: "node", ID: 12, Lat: 30.2896, Lon: -97.7749},
+		{Type: "node", ID: 13, Lat: 30.2896, Lon: -97.7751},
 
 		{Type: "way", ID: 100, Nodes: []int64{1, 2, 3, 4}, Tags: map[string]string{"golf": "green"}},
 		{Type: "way", ID: 101, Nodes: []int64{5, 6}, Tags: map[string]string{"golf": "hole", "ref": "2", "par": "4"}},
 		{Type: "way", ID: 102, Nodes: []int64{7, 8, 9}, Tags: map[string]string{"golf": "bunker"}},
+		{Type: "way", ID: 103, Nodes: []int64{10, 11, 12, 13}, Tags: map[string]string{"golf": "tee"}},
 	}
 
 	course := NormalizeOSMElements("way", 42, "Lions Municipal Golf Course", bbox, elements)
@@ -52,6 +58,9 @@ func TestNormalizeOSMElementsFlipsReversedHoleAndMatchesGreen(t *testing.T) {
 	}
 	if len(course.Hazards) != 1 || course.Hazards[0].Kind != "bunker" {
 		t.Fatalf("expected 1 bunker hazard, got %+v", course.Hazards)
+	}
+	if len(course.TeeBoxes) != 1 || len(course.TeeBoxes[0].Polygon) != 4 {
+		t.Fatalf("expected 1 tee box polygon (4 vertices), got %+v", course.TeeBoxes)
 	}
 }
 

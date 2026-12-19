@@ -506,9 +506,9 @@ body,
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
 }
 
-.map-yard-badge.to-green {
-  border-color: var(--accent-green);
-  color: var(--accent-green);
+.map-yard-badge.to-pin {
+  border-color: #2dd4bf;
+  color: #ccfbf1;
 }
 
 .map-yard-badge.arc-label {
@@ -516,6 +516,27 @@ body,
   border-color: rgba(255, 255, 255, 0.45);
   font-size: 0.72rem;
   padding: 0.1rem 0.4rem;
+}
+
+.map-yard-badge.fmb-label {
+  font-size: 0.76rem;
+  padding: 0.12rem 0.42rem;
+  line-height: 1.1;
+}
+
+.map-yard-badge.fmb-front {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}
+
+.map-yard-badge.fmb-center {
+  border-color: var(--accent-yellow);
+  color: var(--accent-yellow);
+}
+
+.map-yard-badge.fmb-back {
+  border-color: #ff6b6b;
+  color: #ff8a80;
 }
 
 /* Modals */

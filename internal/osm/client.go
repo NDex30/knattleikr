@@ -384,6 +384,7 @@ func NormalizeOSMElements(osmType string, osmID int64, name string, bbox golf.BB
 	var greens []golf.Green
 	var pins []golf.Point
 	var tees []golf.Point
+	var teeBoxes []golf.TeeBox
 	var hazards []golf.Hazard
 	type rawHole struct {
 		osmID    int64
@@ -430,7 +431,12 @@ func NormalizeOSMElements(osmType string, osmID int64, name string, bbox golf.BB
 			pins = append(pins, pts[0])
 		case "tee":
 			if len(pts) >= 3 {
-				tees = append(tees, golf.PolygonCentroid(pts))
+				centerPt := golf.PolygonCentroid(pts)
+				tees = append(tees, centerPt)
+				teeBoxes = append(teeBoxes, golf.TeeBox{
+					Center:  centerPt,
+					Polygon: pts,
+				})
 			} else {
 				tees = append(tees, pts[0])
 			}
@@ -571,6 +577,7 @@ func NormalizeOSMElements(osmType string, osmID int64, name string, bbox golf.BB
 		BBox:      bbox,
 		Holes:     holes,
 		Hazards:   hazards,
+		TeeBoxes:  teeBoxes,
 		UpdatedAt: time.Now().UTC(),
 	}
 }

@@ -7,9 +7,9 @@ import {
   YARDS_TO_METERS,
   bearingDeg,
   circleRing,
+  computeGreenYardage,
   destinationPoint,
   distanceYards,
-  midpoint,
 } from "./geo";
 
 interface GPSFix {
@@ -91,12 +91,18 @@ interface Hazard {
   polygon?: LatLon[];
 }
 
+interface TeeBox {
+  center: LatLon;
+  polygon?: LatLon[];
+}
+
 interface Course {
   id: string;
   name: string;
   center: LatLon;
   holes: Hole[];
   hazards?: Hazard[];
+  teeBoxes?: TeeBox[];
 }
 
 interface CourseSummary {
@@ -233,8 +239,8 @@ const prefetchTimers = new Map<string, number>();
 // Tap-to-measure layup pin & floating markers
 let measurePin: LatLon | null = null;
 let toPinMarker: maplibregl.Marker | null = null;
-let toGreenMarker: maplibregl.Marker | null = null;
 let arcLabelMarkers: maplibregl.Marker[] = [];
+let fmbLabelMarkers: maplibregl.Marker[] = [];
 
 function emptyFC(): GeoJSON.FeatureCollection {
   return { type: "FeatureCollection", features: [] };
@@ -296,11 +302,20 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
   };
   updateZoomReadout();
   map.on("zoom", updateZoomReadout);
+  map.on("zoomend", () => {
+    const y = getMapGreenYardage();
+    if (y) renderFMBLabels(y);
+  });
+  map.on("rotateend", () => {
+    const y = getMapGreenYardage();
+    if (y) renderFMBLabels(y);
+  });
 
   map.on("load", () => {
     mapLoaded = true;
 
     map.addSource("course-hazards", { type: "geojson", data: emptyFC() });
+    map.addSource("course-tees", { type: "geojson", data: emptyFC() });
     map.addSource("hole-arcs", { type: "geojson", data: emptyFC() });
     map.addSource("hole-centerline", { type: "geojson", data: emptyFC() });
     map.addSource("active-green", { type: "geojson", data: emptyFC() });
@@ -336,6 +351,18 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
       source: "course-hazards",
       filter: ["==", ["get", "kind"], "water"],
       paint: { "line-color": "rgba(56, 189, 248, 0.85)", "line-width": 1.5 },
+    });
+    map.addLayer({
+      id: "course-tees-fill",
+      type: "fill",
+      source: "course-tees",
+      paint: { "fill-color": "#a3e635", "fill-opacity": 0.22 },
+    });
+    map.addLayer({
+      id: "course-tees-line",
+      type: "line",
+      source: "course-tees",
+      paint: { "line-color": "rgba(190, 242, 100, 0.85)", "line-width": 1.5 },
     });
 
     map.addLayer({
@@ -426,7 +453,7 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
       filter: ["==", ["get", "leg"], "target"],
       paint: {
         "circle-radius": 8,
-        "circle-color": "#ffd60a",
+        "circle-color": "#2dd4bf",
         "circle-stroke-color": "#0b1116",
         "circle-stroke-width": 2.5,
       },
@@ -611,33 +638,213 @@ function getActiveHole(): Hole | null {
   return activeCourse.holes.find((h) => h.number === latestPlay!.holeNumber) ?? null;
 }
 
-function renderCourseOverlays() {
-  if (!mapLoaded) return;
-  const hazardsSrc = map.getSource("course-hazards") as maplibregl.GeoJSONSource | undefined;
-  if (!hazardsSrc) return;
+/**
+ * Returns the Front/Mid/Back yardage to render on the green dots & badges:
+ * when a tap-to-measure approach pin is placed, computes F/M/B dynamically
+ * from the aim point along the approach angle; otherwise uses live cart -> green.
+ */
+function getMapGreenYardage(): GreenYardage | null {
+  if (!latestPlay) return null;
+  if (measurePin) {
+    const hole = getActiveHole();
+    if (hole) {
+      return computeGreenYardage(measurePin, hole.green.center, hole.green.polygon);
+    }
+    return computeGreenYardage(measurePin, latestPlay.yardage.centerPoint);
+  }
+  return latestPlay.yardage;
+}
 
-  if (!activeCourse || !activeCourse.hazards?.length) {
-    hazardsSrc.setData(emptyFC());
+function updateGreenFMBOverlay(yardage: GreenYardage | null) {
+  if (!mapLoaded) return;
+  const fmbSrc = map.getSource("green-fmb-points") as maplibregl.GeoJSONSource | undefined;
+  if (!fmbSrc) return;
+
+  if (!yardage) {
+    fmbSrc.setData(emptyFC());
+    clearFMBLabels();
     return;
   }
 
-  const features: GeoJSON.Feature[] = [];
-  for (const hz of activeCourse.hazards) {
-    if (!hz.polygon || hz.polygon.length < 3) continue;
-    const ring = hz.polygon.map((p) => [p.lon, p.lat]);
-    ring.push([hz.polygon[0].lon, hz.polygon[0].lat]);
-    features.push({
+  const fmbFeatures: GeoJSON.Feature[] = [
+    {
       type: "Feature",
-      geometry: { type: "Polygon", coordinates: [ring] },
-      properties: { kind: hz.kind },
-    });
+      geometry: {
+        type: "Point",
+        coordinates: [yardage.centerPoint.lon, yardage.centerPoint.lat],
+      },
+      properties: { role: "center" },
+    },
+  ];
+  if (yardage.hasFrontBack && yardage.frontPoint && yardage.backPoint) {
+    fmbFeatures.push(
+      {
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: [yardage.frontPoint.lon, yardage.frontPoint.lat],
+        },
+        properties: { role: "front" },
+      },
+      {
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: [yardage.backPoint.lon, yardage.backPoint.lat],
+        },
+        properties: { role: "back" },
+      }
+    );
   }
-  hazardsSrc.setData({ type: "FeatureCollection", features });
+  fmbSrc.setData({ type: "FeatureCollection", features: fmbFeatures });
+  renderFMBLabels(yardage);
+}
+
+function renderCourseOverlays() {
+  if (!mapLoaded) return;
+  const hazardsSrc = map.getSource("course-hazards") as maplibregl.GeoJSONSource | undefined;
+  const teesSrc = map.getSource("course-tees") as maplibregl.GeoJSONSource | undefined;
+
+  if (hazardsSrc) {
+    if (!activeCourse || !activeCourse.hazards?.length) {
+      hazardsSrc.setData(emptyFC());
+    } else {
+      const features: GeoJSON.Feature[] = [];
+      for (const hz of activeCourse.hazards) {
+        if (!hz.polygon || hz.polygon.length < 3) continue;
+        const ring = hz.polygon.map((p) => [p.lon, p.lat]);
+        ring.push([hz.polygon[0].lon, hz.polygon[0].lat]);
+        features.push({
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: [ring] },
+          properties: { kind: hz.kind },
+        });
+      }
+      hazardsSrc.setData({ type: "FeatureCollection", features });
+    }
+  }
+
+  if (teesSrc) {
+    if (!activeCourse || !activeCourse.teeBoxes?.length) {
+      teesSrc.setData(emptyFC());
+    } else {
+      const features: GeoJSON.Feature[] = [];
+      for (const tb of activeCourse.teeBoxes) {
+        if (!tb.polygon || tb.polygon.length < 3) continue;
+        const ring = tb.polygon.map((p) => [p.lon, p.lat]);
+        ring.push([tb.polygon[0].lon, tb.polygon[0].lat]);
+        features.push({
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: [ring] },
+          properties: {},
+        });
+      }
+      teesSrc.setData({ type: "FeatureCollection", features });
+    }
+  }
 }
 
 function clearArcLabels() {
   for (const m of arcLabelMarkers) m.remove();
   arcLabelMarkers = [];
+}
+
+function clearFMBLabels() {
+  for (const m of fmbLabelMarkers) m.remove();
+  fmbLabelMarkers = [];
+}
+
+function renderFMBLabels(y: GreenYardage) {
+  clearFMBLabels();
+  if (!mapLoaded) return;
+
+  const makeBadge = (text: string, role: "front" | "center" | "back") => {
+    const el = document.createElement("div");
+    el.className = `map-yard-badge fmb-label fmb-${role}`;
+    el.textContent = text;
+    return el;
+  };
+
+  if (!y.hasFrontBack || !y.frontPoint || !y.backPoint) {
+    fmbLabelMarkers.push(
+      new maplibregl.Marker({
+        element: makeBadge(String(y.centerYards), "center"),
+        anchor: "left",
+        offset: [10, 0],
+      })
+        .setLngLat([y.centerPoint.lon, y.centerPoint.lat])
+        .addTo(map)
+    );
+    return;
+  }
+
+  // Project front & back dots to screen space so labels stagger cleanly without overlapping
+  // regardless of map zoom or hole orientation (tee-to-green vertical vs east-west horizontal).
+  const fPx = map.project([y.frontPoint.lon, y.frontPoint.lat]);
+  const bPx = map.project([y.backPoint.lon, y.backPoint.lat]);
+  const dx = bPx.x - fPx.x;
+  const dy = bPx.y - fPx.y;
+  const vertical = Math.abs(dy) >= Math.abs(dx);
+
+  if (vertical) {
+    // Center badge on RIGHT; Front & Back badges on LEFT with gentle vertical separation if dots are close.
+    const yGap = Math.abs(dy);
+    const nudge = yGap < 22 ? Math.ceil((22 - yGap) / 2) : 0;
+    const backSign = dy <= 0 ? -1 : 1; // back is usually above front (smaller screen Y)
+
+    fmbLabelMarkers.push(
+      new maplibregl.Marker({
+        element: makeBadge(String(y.centerYards), "center"),
+        anchor: "left",
+        offset: [10, 0],
+      })
+        .setLngLat([y.centerPoint.lon, y.centerPoint.lat])
+        .addTo(map),
+      new maplibregl.Marker({
+        element: makeBadge(String(y.frontYards ?? ""), "front"),
+        anchor: "right",
+        offset: [-10, -backSign * nudge],
+      })
+        .setLngLat([y.frontPoint.lon, y.frontPoint.lat])
+        .addTo(map),
+      new maplibregl.Marker({
+        element: makeBadge(String(y.backYards ?? ""), "back"),
+        anchor: "right",
+        offset: [-10, backSign * nudge],
+      })
+        .setLngLat([y.backPoint.lon, y.backPoint.lat])
+        .addTo(map)
+    );
+  } else {
+    // Horizontal green orientation: Center badge BELOW; Front & Back ABOVE with gentle horizontal separation.
+    const xGap = Math.abs(dx);
+    const nudge = xGap < 38 ? Math.ceil((38 - xGap) / 2) : 0;
+    const backSign = dx >= 0 ? 1 : -1;
+
+    fmbLabelMarkers.push(
+      new maplibregl.Marker({
+        element: makeBadge(String(y.centerYards), "center"),
+        anchor: "top",
+        offset: [0, 10],
+      })
+        .setLngLat([y.centerPoint.lon, y.centerPoint.lat])
+        .addTo(map),
+      new maplibregl.Marker({
+        element: makeBadge(String(y.frontYards ?? ""), "front"),
+        anchor: "bottom",
+        offset: [-backSign * nudge, -10],
+      })
+        .setLngLat([y.frontPoint.lon, y.frontPoint.lat])
+        .addTo(map),
+      new maplibregl.Marker({
+        element: makeBadge(String(y.backYards ?? ""), "back"),
+        anchor: "bottom",
+        offset: [backSign * nudge, -10],
+      })
+        .setLngLat([y.backPoint.lon, y.backPoint.lat])
+        .addTo(map)
+    );
+  }
 }
 
 function renderActiveHoleOverlays(play: PlayState | null) {
@@ -656,41 +863,12 @@ function renderActiveHoleOverlays(play: PlayState | null) {
     arcsSrc.setData(emptyFC());
     fmbSrc.setData(emptyFC());
     clearArcLabels();
+    clearFMBLabels();
     renderedHoleKey = null;
     return;
   }
 
-  const fmbFeatures: GeoJSON.Feature[] = [
-    {
-      type: "Feature",
-      geometry: {
-        type: "Point",
-        coordinates: [play.yardage.centerPoint.lon, play.yardage.centerPoint.lat],
-      },
-      properties: { role: "center" },
-    },
-  ];
-  if (play.yardage.hasFrontBack && play.yardage.frontPoint && play.yardage.backPoint) {
-    fmbFeatures.push(
-      {
-        type: "Feature",
-        geometry: {
-          type: "Point",
-          coordinates: [play.yardage.frontPoint.lon, play.yardage.frontPoint.lat],
-        },
-        properties: { role: "front" },
-      },
-      {
-        type: "Feature",
-        geometry: {
-          type: "Point",
-          coordinates: [play.yardage.backPoint.lon, play.yardage.backPoint.lat],
-        },
-        properties: { role: "back" },
-      }
-    );
-  }
-  fmbSrc.setData({ type: "FeatureCollection", features: fmbFeatures });
+  updateGreenFMBOverlay(getMapGreenYardage());
 
   const hole = getActiveHole();
   if (!hole) return;
@@ -796,11 +974,10 @@ function clearMeasureOverlay() {
   layupCardEl.classList.add("hidden");
   toPinMarker?.remove();
   toPinMarker = null;
-  toGreenMarker?.remove();
-  toGreenMarker = null;
   if (mapLoaded) {
     const src = map.getSource("measure-lines") as maplibregl.GeoJSONSource | undefined;
     src?.setData(emptyFC());
+    updateGreenFMBOverlay(getMapGreenYardage());
   }
 }
 
@@ -836,20 +1013,31 @@ function renderMeasureOverlay() {
 
   toPinMarker?.remove();
   const pinEl = document.createElement("div");
-  pinEl.className = "map-yard-badge";
+  pinEl.className = "map-yard-badge to-pin";
   pinEl.textContent = `${toPinYds} yd`;
-  toPinMarker = new maplibregl.Marker({ element: pinEl, anchor: "center" })
-    .setLngLat(midpoint(cart, measurePin))
+
+  // Place the aim-point yardage cleanly to the left or right of the dot,
+  // avoiding the right edge and the aim->green line.
+  const pinPx = map.project([measurePin.lon, measurePin.lat]);
+  const nearRightEdge = pinPx.x > map.getContainer().clientWidth - 140;
+  const greenOnRight =
+    latestPlay != null &&
+    map.project([latestPlay.yardage.centerPoint.lon, latestPlay.yardage.centerPoint.lat]).x > pinPx.x + 12;
+  const placeLeft = nearRightEdge || greenOnRight;
+
+  toPinMarker = new maplibregl.Marker({
+    element: pinEl,
+    anchor: placeLeft ? "right" : "left",
+    offset: placeLeft ? [-14, 0] : [14, 0],
+  })
+    .setLngLat([measurePin.lon, measurePin.lat])
     .addTo(map);
 
   layupToPinEl.textContent = `${toPinYds} yd`;
 
-  toGreenMarker?.remove();
-  toGreenMarker = null;
-
-  if (latestPlay) {
-    const greenPt = latestPlay.yardage.centerPoint;
-    const toGreenYds = Math.round(distanceYards(measurePin, greenPt));
+  const approachYardage = getMapGreenYardage();
+  if (approachYardage) {
+    const greenPt = approachYardage.centerPoint;
     features.push({
       type: "Feature",
       geometry: {
@@ -862,14 +1050,10 @@ function renderMeasureOverlay() {
       properties: { leg: "to-green" },
     });
 
-    const grnEl = document.createElement("div");
-    grnEl.className = "map-yard-badge to-green";
-    grnEl.textContent = `${toGreenYds} yd`;
-    toGreenMarker = new maplibregl.Marker({ element: grnEl, anchor: "center" })
-      .setLngLat(midpoint(measurePin, greenPt))
-      .addTo(map);
+    // Re-orient and update all 3 green F/M/B dots & labels from the aim point!
+    updateGreenFMBOverlay(approachYardage);
 
-    layupToGreenEl.textContent = `${toGreenYds} yd`;
+    layupToGreenEl.textContent = `${approachYardage.centerYards} yd`;
     layupCardEl.classList.remove("hidden");
   } else {
     layupToGreenEl.textContent = "--";

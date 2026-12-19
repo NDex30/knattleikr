@@ -39,6 +39,12 @@ type Hazard struct {
 	Polygon []Point `json:"polygon,omitempty"`
 }
 
+// TeeBox represents a mown teeing ground polygon on the course.
+type TeeBox struct {
+	Center  Point   `json:"center"`
+	Polygon []Point `json:"polygon,omitempty"`
+}
+
 // Course is the normalized internal representation of a golf course,
 // independent of upstream data providers (OSM, manual overrides, etc.).
 type Course struct {
@@ -48,6 +54,7 @@ type Course struct {
 	BBox      BBox      `json:"bbox"`
 	Holes     []Hole    `json:"holes"`
 	Hazards   []Hazard  `json:"hazards,omitempty"`
+	TeeBoxes  []TeeBox  `json:"teeBoxes,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
