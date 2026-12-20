@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Knattleikr Golf GPS Kiosk
+Comment=Launch Knattleikr fullscreen dashboard on boot
+Exec=/usr/local/bin/knattleikr-kiosk-launch
+X-GNOME-Autostart-enabled=true
+Terminal=false

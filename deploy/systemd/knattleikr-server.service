@@ -8,7 +8,7 @@ Type=simple
 User=knattleikr
 Group=knattleikr
 ExecStart=/usr/local/bin/knattleikr \
-  -addr 127.0.0.1:8080 \
+  -addr :8080 \
   -gps gpsd \
   -gpsd-addr 127.0.0.1:2947 \
   -data-dir /var/lib/knattleikr \

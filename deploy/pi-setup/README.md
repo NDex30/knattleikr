@@ -17,14 +17,21 @@ This produces two static `linux/arm64` binaries:
 
 ---
 
-## 2. Flash Raspberry Pi OS Lite (64-bit)
+## 2. Raspberry Pi OS Setup (Starter Kit Desktop *or* Fresh Lite)
 
-1. Use **Raspberry Pi Imager** to flash **Raspberry Pi OS Lite (64-bit, Debian Bookworm/Trixie)** onto a high-endurance microSD card (32 GB+).
-2. In Imager OS Customization:
-   * Enable **SSH**
-   * Set hostname (e.g., `knattleikr.local`) and your admin user/password
-   * Pre-configure your **home Wi-Fi** (and optionally add your iPhone hotspot later via `nmcli`)
-3. Boot the Pi 5 and verify SSH access.
+### Option A: Pre-loaded Starter Kit SD Card (Raspberry Pi OS Desktop — No Re-Flash Needed)
+1. Boot the Pi and connect it to your home Wi-Fi.
+2. Open a terminal (or **Preferences → Raspberry Pi Configuration**) and run `sudo raspi-config`:
+   * **System Options → Hostname:** set to `knattleikr` (enables `knattleikr.local` on your Wi-Fi)
+   * **Interface Options → SSH:** Enable
+   * **System Options → Boot / Auto Login:** Ensure **Desktop Autologin** is enabled
+   * **Display Options → Screen Blanking:** Disable (keeps the golf screen awake during a round!)
+3. `install.sh` automatically detects Pi OS Desktop and installs `/etc/xdg/autostart/knattleikr-kiosk.desktop` so Chromium launches Knattleikr fullscreen automatically on boot (press `Alt+F4` if you ever plug in a keyboard and want the desktop back).
+
+### Option B: Fresh SD Card (Raspberry Pi OS Lite 64-bit)
+1. Use **Raspberry Pi Imager** to write **Raspberry Pi OS Lite (64-bit)** onto a high-endurance microSD card (32 GB+).
+2. In Imager OS Customization: enable **SSH**, set hostname `knattleikr`, and pre-configure Wi-Fi.
+3. `install.sh` automatically detects Pi OS Lite and sets up the headless `cage` Wayland kiosk on `tty1`.
 
 ---
 

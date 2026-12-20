@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Provision Knattleikr on Raspberry Pi OS Lite (64-bit, Debian Bookworm/Trixie).
-# Run on the Pi as root (sudo ./deploy/pi-setup/install.sh) after copying binaries
-# built via `make build-pi` into ./bin/.
+# Provision Knattleikr on Raspberry Pi OS (64-bit, Desktop or Lite).
+# Auto-detects Desktop (Starter Kit SD card) vs. Lite so you don't need to re-flash.
+# Run on the Pi as root: sudo ./deploy/pi-setup/install.sh
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "error: run this script with sudo" >&2
@@ -20,15 +20,21 @@ if [[ ! -f "$SERVER_BIN" ]]; then
   exit 1
 fi
 
-echo "==> Installing OS packages (gpsd, cage, chromium, gpiod)..."
+IS_DESKTOP=0
+if systemctl list-unit-files lightdm.service 2>/dev/null | grep -q lightdm.service; then
+  IS_DESKTOP=1
+fi
+
+echo "==> Installing OS packages..."
 apt-get update
-apt-get install -y --no-install-recommends \
-  gpsd \
-  gpsd-clients \
-  cage \
-  chromium \
-  gpiod \
-  ca-certificates
+PKGS=(gpsd gpsd-clients gpiod curl ca-certificates)
+if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+  PKGS+=(chromium)
+fi
+if [[ "$IS_DESKTOP" -eq 0 ]]; then
+  PKGS+=(cage)
+fi
+apt-get install -y --no-install-recommends "${PKGS[@]}"
 
 echo "==> Creating dedicated knattleikr user and persistent data directory..."
 if ! id -u knattleikr >/dev/null 2>&1; then
@@ -37,15 +43,15 @@ fi
 mkdir -p /var/lib/knattleikr/mbtiles
 chown -R knattleikr:knattleikr /var/lib/knattleikr
 
-echo "==> Installing binaries into /usr/local/bin/..."
+echo "==> Installing binaries and kiosk launcher into /usr/local/bin/..."
 install -m 0755 "$SERVER_BIN" /usr/local/bin/knattleikr
+install -m 0755 "$SCRIPT_DIR/kiosk-launch.sh" /usr/local/bin/knattleikr-kiosk-launch
 if [[ -f "$POWERD_BIN" ]]; then
   install -m 0755 "$POWERD_BIN" /usr/local/bin/knattleikr-powerd
 fi
 
 echo "==> Installing systemd service units..."
 install -m 0644 "$REPO_ROOT/deploy/systemd/knattleikr-server.service" /etc/systemd/system/
-install -m 0644 "$REPO_ROOT/deploy/systemd/knattleikr-kiosk.service" /etc/systemd/system/
 install -m 0644 "$REPO_ROOT/deploy/systemd/knattleikr-powerd.service" /etc/systemd/system/
 
 echo "==> Configuring gpsd for automatic USB GNSS detection..."
@@ -59,13 +65,25 @@ EOF
 systemctl daemon-reload
 systemctl enable --now gpsd
 systemctl enable --now knattleikr-server
-systemctl disable getty@tty1.service || true
-systemctl enable knattleikr-kiosk
+
+if [[ "$IS_DESKTOP" -eq 1 ]]; then
+  echo "==> Detected Raspberry Pi OS Desktop: installing XDG autostart kiosk..."
+  mkdir -p /etc/xdg/autostart
+  install -m 0644 "$SCRIPT_DIR/knattleikr-kiosk.desktop" /etc/xdg/autostart/knattleikr-kiosk.desktop
+  echo "    (Make sure Desktop Auto-Login is enabled in 'sudo raspi-config' -> System Options -> Boot / Auto Login.)"
+else
+  echo "==> Detected Raspberry Pi OS Lite: installing cage Wayland kiosk service on tty1..."
+  install -m 0644 "$REPO_ROOT/deploy/systemd/knattleikr-kiosk.service" /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl disable getty@tty1.service || true
+  systemctl enable knattleikr-kiosk
+fi
 
 echo ""
-echo "==> Base installation complete!"
+echo "==> Installation complete!"
 echo "    - Server: systemctl status knattleikr-server"
-echo "    - Kiosk:  starts automatically on tty1 after reboot (or run 'systemctl start knattleikr-kiosk')"
+echo "    - Web UI: http://$(hostname).local:8080 (or http://127.0.0.1:8080 on the Pi)"
+echo "    - Reboot the Pi ('sudo reboot') to test full automatic kiosk boot."
 echo "    - Optional GPIO 27 shutdown daemon (enable ONLY after bench-testing with -dry-run):"
 echo "        sudo /usr/local/bin/knattleikr-powerd -dry-run"
 echo "        sudo systemctl enable --now knattleikr-powerd"

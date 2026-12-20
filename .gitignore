@@ -42,4 +42,9 @@ data/
 *.mbtiles
 web/node_modules/
 web/dist/
+docs/*.JPG
+docs/*.jpg
+docs/*.HEIC
+docs/*.heic
+.DS_Store
 

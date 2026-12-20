@@ -1,5 +1,5 @@
 [Unit]
-Description=Knattleikr Wayland Kiosk Display (cage + Chromium)
+Description=Knattleikr Wayland Kiosk Display (cage + Chromium, Pi OS Lite)
 After=knattleikr-server.service systemd-user-sessions.service
 Wants=knattleikr-server.service
 Conflicts=getty@tty1.service
@@ -20,18 +20,7 @@ Environment=WLR_LIBINPUT_NO_DEVICES=1
 Environment=XDG_RUNTIME_DIR=/tmp/knattleikr-runtime
 ExecStartPre=/bin/mkdir -p /tmp/knattleikr-runtime
 ExecStartPre=/bin/chmod 0700 /tmp/knattleikr-runtime
-ExecStart=/usr/bin/cage -s -- /usr/bin/chromium \
-  --kiosk \
-  --ozone-platform=wayland \
-  --enable-webgl \
-  --ignore-gpu-blocklist \
-  --noerrdialogs \
-  --disable-infobars \
-  --disable-session-crashed-bubble \
-  --disable-pinch \
-  --overscroll-history-navigation=0 \
-  --user-data-dir=/tmp/knattleikr-chromium \
-  http://127.0.0.1:8080
+ExecStart=/usr/bin/cage -s -- /usr/local/bin/knattleikr-kiosk-launch
 Restart=always
 RestartSec=3
 
