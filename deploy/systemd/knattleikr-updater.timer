@@ -1,0 +1,12 @@
+[Unit]
+Description=Check for Knattleikr OTA updates on Wi-Fi
+
+[Timer]
+# Check shortly after boot (once Wi-Fi connects) and every 30 minutes while powered on.
+OnBootSec=90s
+OnUnitActiveSec=30min
+RandomizedDelaySec=20s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -7,7 +7,7 @@ Wants=gpsd.service
 Type=simple
 User=knattleikr
 Group=knattleikr
-ExecStart=/usr/local/bin/knattleikr \
+ExecStart=/var/lib/knattleikr/bin/knattleikr \
   -addr :8080 \
   -gps gpsd \
   -gpsd-addr 127.0.0.1:2947 \

@@ -1,0 +1,92 @@
+name: Build & Publish Pi 5 Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cmd/**"
+      - "internal/**"
+      - "web/**"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
+      - ".github/workflows/release-pi.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-pi
+  cancel-in-progress: true
+
+jobs:
+  build-pi:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build MapLibre frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Go test suite
+        run: go test -race ./...
+
+      - name: Cross-compile static linux/arm64 binaries
+        env:
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          mkdir -p dist
+          VER="${SHORT_SHA:0:12}"
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build \
+            -ldflags "-s -w -X main.buildVersion=${VER}" \
+            -o dist/knattleikr-linux-arm64 ./cmd/knattleikr
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build \
+            -ldflags "-s -w" \
+            -o dist/knattleikr-powerd-linux-arm64 ./cmd/knattleikr-powerd
+          printf '%s\n' "${VER}" > dist/version.txt
+          (cd dist && sha256sum knattleikr-linux-arm64 knattleikr-powerd-linux-arm64 > checksums.txt)
+          ls -lh dist/
+
+      - name: Publish rolling pi-latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          TAG="pi-latest"
+          VER="${SHORT_SHA:0:12}"
+          NOTES="Automated Raspberry Pi 5 (linux/arm64) build for commit \`${VER}\`."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/knattleikr-linux-arm64 \
+              dist/knattleikr-powerd-linux-arm64 \
+              dist/checksums.txt \
+              dist/version.txt \
+              --clobber
+            gh release edit "$TAG" --target "${{ github.sha }}" --notes "$NOTES"
+          else
+            gh release create "$TAG" \
+              dist/knattleikr-linux-arm64 \
+              dist/knattleikr-powerd-linux-arm64 \
+              dist/checksums.txt \
+              dist/version.txt \
+              --title "Pi 5 Latest Build" \
+              --notes "$NOTES" \
+              --target "${{ github.sha }}"
+          fi

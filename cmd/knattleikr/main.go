@@ -22,6 +22,8 @@ import (
 	"github.com/NDex30/knattleikr/web"
 )
 
+var buildVersion = "dev"
+
 func main() {
 	var (
 		addr       = flag.String("addr", ":8080", "HTTP listen address")
@@ -132,14 +134,17 @@ func main() {
 	}
 
 	osmClient := osm.NewClient("", "", "")
+	apiServer := api.NewServer(provider, tileProxy, courseStore, osmClient, session, selectedTileSource, staticFS, logger)
+	apiServer.SetVersion(buildVersion)
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           api.NewServer(provider, tileProxy, courseStore, osmClient, session, selectedTileSource, staticFS, logger),
+		Handler:           apiServer,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	go func() {
 		logger.Info("knattleikr server listening",
+			"version", buildVersion,
 			"addr", *addr,
 			"gps", provider.Mode(),
 			"tileSource", selectedTileSource,

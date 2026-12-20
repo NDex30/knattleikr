@@ -31,6 +31,7 @@ type Server struct {
 	osm           *osm.Client
 	session       *golf.Session
 	defaultSource tiles.Source
+	version       string
 	webFS         fs.FS
 	logger        *slog.Logger
 	handler       http.Handler
@@ -50,6 +51,7 @@ type TileSourceInfo struct {
 
 type StreamMessage struct {
 	Type    string          `json:"type"`
+	Version string          `json:"version,omitempty"`
 	Mode    string          `json:"mode"`
 	Offline bool            `json:"offline"`
 	Fix     gps.Fix         `json:"fix"`
@@ -58,6 +60,7 @@ type StreamMessage struct {
 
 type HealthResponse struct {
 	Status      string               `json:"status"`
+	Version     string               `json:"version,omitempty"`
 	GPSMode     string               `json:"gpsMode"`
 	Offline     bool                 `json:"offline"`
 	CachedTiles int64                `json:"cachedTiles"`
@@ -175,6 +178,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
 }
 
+// SetVersion attaches a build version string (e.g. git SHA) so kiosk clients auto-reload after OTA updates.
+func (s *Server) SetVersion(v string) {
+	s.version = v
+}
+
 func (s *Server) broadcastSessionChange() {
 	s.notifyMu.Lock()
 	close(s.notifyCh)
@@ -204,6 +212,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, HealthResponse{
 		Status:      "ok",
+		Version:     s.version,
 		GPSMode:     s.gps.Mode(),
 		Offline:     s.tiles.Offline(),
 		CachedTiles: count,
@@ -301,6 +310,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		defer writeCancel()
 		return wsjson.Write(writeCtx, conn, StreamMessage{
 			Type:    "telemetry",
+			Version: s.version,
 			Mode:    s.gps.Mode(),
 			Offline: s.tiles.Offline(),
 			Fix:     fix,

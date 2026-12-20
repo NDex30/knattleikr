@@ -1,0 +1,8 @@
+[Unit]
+Description=Knattleikr OTA Auto-Updater (GitHub Releases)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/knattleikr-update

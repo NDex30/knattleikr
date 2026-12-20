@@ -49,6 +49,7 @@ interface PlayState {
 
 interface StreamMessage {
   type: string;
+  version?: string;
   mode: string;
   offline: boolean;
   fix: GPSFix;
@@ -72,6 +73,7 @@ interface ThermalStatus {
 
 interface HealthResponse {
   status: string;
+  version?: string;
   gpsMode: string;
   offline: boolean;
   cachedTiles: number;
@@ -246,6 +248,7 @@ let hasCenteredOnce = false;
 let availableTileSources: TileSourceInfo[] = [DEFAULT_TILE_SOURCE];
 let activeTileSource: TileSourceInfo = DEFAULT_TILE_SOURCE;
 let latestThermal: ThermalStatus | null = null;
+let loadedVersion: string | null = null;
 
 let editMode = false;
 let editTarget: "green" | "tee" = "green";
@@ -1321,6 +1324,16 @@ function renderBadges(mode: string, offline: boolean) {
 }
 
 async function handleTelemetry(msg: StreamMessage) {
+  // Automatically reload the kiosk page when an OTA update swaps in a new server build.
+  if (msg.version) {
+    if (loadedVersion === null) {
+      loadedVersion = msg.version;
+    } else if (loadedVersion !== msg.version) {
+      window.location.reload();
+      return;
+    }
+  }
+
   const prevFix = latestFix;
   const prevCourseId = latestPlay?.courseId ?? null;
   const prevLayoutId = latestPlay?.layoutId ?? null;
@@ -2005,6 +2018,7 @@ async function bootstrap() {
         : [-97.7756, 30.2896];
   if (health) {
     tileStatusEl.textContent = `Cached: ${health.cachedTiles}`;
+    if (health.version) loadedVersion = health.version;
   }
   activeCourse = existingCourse;
 

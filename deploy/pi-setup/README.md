@@ -89,7 +89,7 @@ Only after wiring the PC817 optocoupler + HELLA 60s delay relay (see [hardware s
 
 1. Test polarity safely without shutting off the Pi:
    ```bash
-   sudo /usr/local/bin/knattleikr-powerd -dry-run
+   sudo /var/lib/knattleikr/bin/knattleikr-powerd -dry-run
    ```
 2. Turn cart key ON → verify log prints `ignition ON detected; armed for key-off shutdown`.
 3. Turn cart key OFF → verify log prints `DRY RUN: would execute systemctl poweroff now` after 4 seconds. *(If polarity is inverted on your optocoupler board, pass `-active-high=false` in `knattleikr-powerd.service`.)*
@@ -100,7 +100,24 @@ Only after wiring the PC817 optocoupler + HELLA 60s delay relay (see [hardware s
 
 ---
 
-## 7. Lock Down Root Filesystem (Final Step)
+## 7. Automatic Wi-Fi OTA Updates (GitHub Releases)
+
+Every push to `main` automatically runs tests, cross-compiles the Pi 5 `linux/arm64` binaries via GitHub Actions (`.github/workflows/release-pi.yml`), and publishes them to the rolling **`pi-latest`** GitHub Release with SHA-256 checksums.
+
+`install.sh` automatically enables `knattleikr-updater.timer` (checks 90s after boot and every 30 min while online). Because live binaries live in `/var/lib/knattleikr/bin/`, OTA updates survive read-only `overlayfs` reboots and the kiosk browser reloads itself automatically whenever a new build swaps in.
+
+Configure `/var/lib/knattleikr/updater.env` on the Pi (`sudo nano /var/lib/knattleikr/updater.env`):
+* **If `NDex30/knattleikr` is private:** Create a **Fine-Grained Personal Access Token** in GitHub (*Settings → Developer settings → Personal access tokens → Fine-grained tokens*) scoped **only** to `NDex30/knattleikr` with **`Contents: Read-only`**, and set `KNATTLEIKR_GITHUB_TOKEN="github_pat_..."`. *(Leave blank if the repo is public.)*
+* **Home Wi-Fi guard (recommended):** Set `KNATTLEIKR_ALLOWED_SSID="YourHomeWiFi"` so the Pi only auto-updates in your garage and never restarts mid-round on a phone hotspot.
+* **Manual check / view logs:**
+  ```bash
+  sudo systemctl start knattleikr-updater.service
+  journalctl -u knattleikr-updater.service -n 30 --no-pager
+  ```
+
+---
+
+## 8. Lock Down Root Filesystem (Final Step)
 
 Once everything boots straight into the fullscreen golf dashboard cleanly:
 
