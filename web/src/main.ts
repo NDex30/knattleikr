@@ -336,10 +336,12 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
   updateZoomReadout();
   map.on("zoom", updateZoomReadout);
   map.on("zoomend", () => {
+    if (!hasUsableMapDistance()) return;
     const y = getMapGreenYardage();
     if (y) renderFMBLabels(y);
   });
   map.on("rotateend", () => {
+    if (!hasUsableMapDistance()) return;
     const y = getMapGreenYardage();
     if (y) renderFMBLabels(y);
   });
@@ -684,10 +686,10 @@ function syncClearButton() {
 function getCartGreenYardage(): GreenYardage | null {
   if (!latestPlay) return null;
   const customPin = getCustomPin();
-  if (customPin && latestFix) {
+  if (customPin && hasGPSFix()) {
     const hole = getActiveHole();
     return computeGreenYardage(
-      { lat: latestFix.lat, lon: latestFix.lon },
+      { lat: latestFix!.lat, lon: latestFix!.lon },
       customPin,
       hole?.green.polygon
     );
@@ -712,6 +714,10 @@ function getMapGreenYardage(): GreenYardage | null {
 
 function hasGPSFix(): boolean {
   return latestFix != null && latestFix.fixMode >= 2;
+}
+
+function hasUsableMapDistance(): boolean {
+  return measurePin != null || hasGPSFix();
 }
 
 function updateHudYardages(yardage: GreenYardage) {
@@ -808,8 +814,7 @@ function updateGreenFMBOverlay(yardage: GreenYardage | null, fromPinDrag = false
     ensurePinMarker(yardage.centerPoint);
   }
 
-  const hasUsableDistance = measurePin != null || (latestFix != null && latestFix.fixMode >= 2);
-  if (!hasUsableDistance) {
+  if (!hasUsableMapDistance()) {
     fmbSrc.setData(emptyFC());
     clearFMBLabels();
     return;
@@ -897,7 +902,7 @@ function clearFMBLabels() {
 
 function renderFMBLabels(y: GreenYardage) {
   clearFMBLabels();
-  if (!mapLoaded) return;
+  if (!mapLoaded || !hasUsableMapDistance()) return;
 
   const makeBadge = (text: string, role: "front" | "center" | "back") => {
     const el = document.createElement("div");
