@@ -19,6 +19,7 @@ fi
 
 ARGS=(
   --kiosk
+  --password-store=basic
   --enable-webgl
   --ignore-gpu-blocklist
   --noerrdialogs

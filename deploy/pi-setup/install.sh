@@ -52,6 +52,7 @@ fi
 if [[ ! -f /var/lib/knattleikr/updater.env ]]; then
   install -m 0600 "$SCRIPT_DIR/updater.env.example" /var/lib/knattleikr/updater.env
 fi
+chown knattleikr:knattleikr /var/lib/knattleikr
 chown -R knattleikr:knattleikr /var/lib/knattleikr/mbtiles /var/lib/knattleikr/bin
 
 echo "==> Installing kiosk launcher and OTA updater helper into /usr/local/bin/..."
