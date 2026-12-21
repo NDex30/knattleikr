@@ -176,7 +176,8 @@ func (s *Session) ActiveCourse() *Course {
 }
 
 // Evaluate computes the current PlayState for a GPS fix and handles gentle hole auto-advance
-// along the active layout's hole sequence.
+// along the active layout's hole sequence. When pos is zero (no GPS lock), auto-advance is
+// skipped and yardages fall back cleanly to the active hole's tee box.
 func (s *Session) Evaluate(pos Point) *PlayState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -185,7 +186,8 @@ func (s *Session) Evaluate(pos Point) *PlayState {
 		return nil
 	}
 
-	if !s.manualLocked && s.routeIdx+1 < len(s.route) {
+	hasPos := pos.Lat != 0 || pos.Lon != 0
+	if hasPos && !s.manualLocked && s.routeIdx+1 < len(s.route) {
 		curr := s.course.Holes[s.route[s.routeIdx]]
 		next := s.course.Holes[s.route[s.routeIdx+1]]
 		distToNextTee := DistanceMeters(pos, next.Tee)
@@ -210,7 +212,11 @@ func (s *Session) Evaluate(pos Point) *PlayState {
 
 	hole := s.course.Holes[s.route[s.routeIdx]]
 	bearing := BearingDeg(hole.Tee, hole.Green.Center)
-	yardage := ComputeGreenYardage(pos, hole.Green)
+	origin := pos
+	if !hasPos {
+		origin = hole.Tee
+	}
+	yardage := ComputeGreenYardage(origin, hole.Green)
 
 	displayHoleNum := hole.Number
 	if s.layoutID != "" {

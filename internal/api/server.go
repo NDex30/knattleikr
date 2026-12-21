@@ -305,7 +305,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	writeFix := func(fix gps.Fix) error {
-		play := s.session.Evaluate(golf.Point{Lat: fix.Lat, Lon: fix.Lon})
+		play := s.session.Evaluate(fixPoint(fix))
 		writeCtx, writeCancel := context.WithTimeout(ctx, 5*time.Second)
 		defer writeCancel()
 		return wsjson.Write(writeCtx, conn, StreamMessage{
@@ -455,7 +455,7 @@ func (s *Server) handleImportCourse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fix := s.gps.Latest()
-	if activeHole := s.session.SetCourse(course, golf.Point{Lat: fix.Lat, Lon: fix.Lon}); activeHole != nil {
+	if activeHole := s.session.SetCourse(course, fixPoint(fix)); activeHole != nil {
 		if req.JumpToTee && s.sim != nil {
 			bearing := golf.BearingDeg(activeHole.Tee, activeHole.Green.Center)
 			s.sim.SetFix(activeHole.Tee.Lat, activeHole.Tee.Lon, &bearing, 0)
@@ -518,7 +518,7 @@ func (s *Server) handleSelectCourse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fix := s.gps.Latest()
-	if activeHole := s.session.SetCourse(course, golf.Point{Lat: fix.Lat, Lon: fix.Lon}); activeHole != nil {
+	if activeHole := s.session.SetCourse(course, fixPoint(fix)); activeHole != nil {
 		if req.JumpToTee && s.sim != nil {
 			bearing := golf.BearingDeg(activeHole.Tee, activeHole.Green.Center)
 			s.sim.SetFix(activeHole.Tee.Lat, activeHole.Tee.Lon, &bearing, 0)
@@ -549,7 +549,7 @@ func (s *Server) handleSelectHole(w http.ResponseWriter, r *http.Request) {
 	s.broadcastSessionChange()
 
 	fix := s.gps.Latest()
-	writeJSON(w, http.StatusOK, s.session.Evaluate(golf.Point{Lat: fix.Lat, Lon: fix.Lon}))
+	writeJSON(w, http.StatusOK, s.session.Evaluate(fixPoint(fix)))
 }
 
 func (s *Server) handleSelectLayout(w http.ResponseWriter, r *http.Request) {
@@ -572,7 +572,14 @@ func (s *Server) handleSelectLayout(w http.ResponseWriter, r *http.Request) {
 	s.broadcastSessionChange()
 
 	fix := s.gps.Latest()
-	writeJSON(w, http.StatusOK, s.session.Evaluate(golf.Point{Lat: fix.Lat, Lon: fix.Lon}))
+	writeJSON(w, http.StatusOK, s.session.Evaluate(fixPoint(fix)))
+}
+
+func fixPoint(fix gps.Fix) golf.Point {
+	if fix.FixMode < 2 {
+		return golf.Point{}
+	}
+	return golf.Point{Lat: fix.Lat, Lon: fix.Lon}
 }
 
 func (s *Server) handleStartPrefetch(w http.ResponseWriter, r *http.Request) {

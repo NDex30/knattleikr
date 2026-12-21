@@ -196,6 +196,7 @@ const layupToPinEl = document.getElementById("layup-to-pin")!;
 const layupToGreenEl = document.getElementById("layup-to-green")!;
 const accReadoutEl = document.getElementById("acc-readout")!;
 const coordsReadoutEl = document.getElementById("coords-readout")!;
+const noGpsHintEl = document.getElementById("no-gps-hint")!;
 const simHintEl = document.getElementById("sim-hint")!;
 const mapContainer = document.getElementById("map")!;
 
@@ -336,12 +337,10 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
   updateZoomReadout();
   map.on("zoom", updateZoomReadout);
   map.on("zoomend", () => {
-    if (!hasUsableMapDistance()) return;
     const y = getMapGreenYardage();
     if (y) renderFMBLabels(y);
   });
   map.on("rotateend", () => {
-    if (!hasUsableMapDistance()) return;
     const y = getMapGreenYardage();
     if (y) renderFMBLabels(y);
   });
@@ -681,18 +680,28 @@ function syncClearButton() {
 }
 
 /**
- * Returns live Cart -> Green F/M/B yardage, honoring any dragged custom pin on the active hole.
+ * Returns live GPS coordinates when locked, or falls back to the active hole's tee box
+ * so yardages remain useful when GPS hasn't locked or drops out on the course.
+ */
+function getEffectiveOrigin(): LatLon | null {
+  if (hasGPSFix()) {
+    return { lat: latestFix!.lat, lon: latestFix!.lon };
+  }
+  return getActiveHole()?.tee ?? null;
+}
+
+/**
+ * Returns Cart (or Tee fallback when NO FIX) -> Green F/M/B yardage, honoring any dragged custom pin.
  */
 function getCartGreenYardage(): GreenYardage | null {
   if (!latestPlay) return null;
   const customPin = getCustomPin();
-  if (customPin && hasGPSFix()) {
-    const hole = getActiveHole();
-    return computeGreenYardage(
-      { lat: latestFix!.lat, lon: latestFix!.lon },
-      customPin,
-      hole?.green.polygon
-    );
+  if (customPin) {
+    const origin = getEffectiveOrigin();
+    if (origin) {
+      const hole = getActiveHole();
+      return computeGreenYardage(origin, customPin, hole?.green.polygon);
+    }
   }
   return latestPlay.yardage;
 }
@@ -700,7 +709,7 @@ function getCartGreenYardage(): GreenYardage | null {
 /**
  * Returns the Front/Mid/Back yardage to render on the green dots & badges:
  * when a tap-to-measure approach pin is placed, computes F/M/B dynamically
- * from the aim point along the approach angle to the active pin; otherwise uses live cart -> green.
+ * from the aim point along the approach angle to the active pin; otherwise uses live cart (or tee fallback) -> green.
  */
 function getMapGreenYardage(): GreenYardage | null {
   if (!latestPlay) return null;
@@ -716,25 +725,9 @@ function hasGPSFix(): boolean {
   return latestFix != null && latestFix.fixMode >= 2;
 }
 
-function hasUsableMapDistance(): boolean {
-  return measurePin != null || hasGPSFix();
-}
-
 function updateHudYardages(yardage: GreenYardage) {
   yardMidTagEl.textContent = getCustomPin() ? "PIN" : "MID";
-  if (!hasGPSFix()) {
-    yardCenterEl.textContent = "--";
-    if (yardage.hasFrontBack) {
-      rowBackEl.classList.remove("hidden");
-      rowFrontEl.classList.remove("hidden");
-      yardBackEl.textContent = "--";
-      yardFrontEl.textContent = "--";
-    } else {
-      rowBackEl.classList.add("hidden");
-      rowFrontEl.classList.add("hidden");
-    }
-    return;
-  }
+  noGpsHintEl.classList.toggle("hidden", hasGPSFix());
 
   yardCenterEl.textContent = String(yardage.centerYards);
   if (yardage.hasFrontBack) {
@@ -812,12 +805,6 @@ function updateGreenFMBOverlay(yardage: GreenYardage | null, fromPinDrag = false
 
   if (!fromPinDrag) {
     ensurePinMarker(yardage.centerPoint);
-  }
-
-  if (!hasUsableMapDistance()) {
-    fmbSrc.setData(emptyFC());
-    clearFMBLabels();
-    return;
   }
 
   // Front & Back dots stay in WebGL; yellow pin dot is rendered by the draggable pinMarker.
@@ -902,7 +889,7 @@ function clearFMBLabels() {
 
 function renderFMBLabels(y: GreenYardage) {
   clearFMBLabels();
-  if (!mapLoaded || !hasUsableMapDistance()) return;
+  if (!mapLoaded) return;
 
   const makeBadge = (text: string, role: "front" | "center" | "back") => {
     const el = document.createElement("div");
@@ -1192,12 +1179,8 @@ function renderMeasureOverlay(fromAimDrag = false, fromPinDrag = false) {
     ensureAimMarker(measurePin);
   }
 
-  // Use live GPS position when locked; otherwise fall back to the active hole's tee box
-  // so indoor/pre-lock shot planning never measures 11,400,000 yd from (0, 0).
-  const hole = getActiveHole();
-  const origin: LatLon | null = hasGPSFix()
-    ? { lat: latestFix!.lat, lon: latestFix!.lon }
-    : hole?.tee ?? null;
+  // Use live GPS position when locked; otherwise fall back to the active hole's tee box.
+  const origin = getEffectiveOrigin();
 
   const features: GeoJSON.Feature[] = [];
   const approachYardage = getMapGreenYardage();
@@ -1436,6 +1419,7 @@ async function handleTelemetry(msg: StreamMessage) {
     holeBarEl.classList.add("hidden");
     btnFrameHole.classList.add("hidden");
     yardageViewEl.classList.add("hidden");
+    noGpsHintEl.classList.add("hidden");
     noCourseViewEl.classList.remove("hidden");
     renderActiveHoleOverlays(null);
   }

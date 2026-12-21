@@ -93,6 +93,40 @@ func TestSessionAutoAdvanceHysteresis(t *testing.T) {
 	}
 }
 
+func TestSessionNoGPSFallbackUsesTeeYardage(t *testing.T) {
+	origin := Point{Lat: 30.2900, Lon: -97.7750}
+	hole1Tee := origin
+	hole1Green := fromLocalMeters(origin, vec2{x: 0, y: 320}) // ~350 yd
+	hole2Tee := fromLocalMeters(origin, vec2{x: 60, y: 340})
+	hole2Green := fromLocalMeters(origin, vec2{x: 60, y: 60})
+
+	course := Course{
+		ID:   "test:nogps",
+		Name: "Test Course",
+		Holes: []Hole{
+			{Number: 1, Par: 4, Tee: hole1Tee, Green: Green{Center: hole1Green}},
+			{Number: 2, Par: 4, Tee: hole2Tee, Green: Green{Center: hole2Green}},
+		},
+	}
+
+	sess := NewSession()
+	sess.SetCourse(course, Point{})
+
+	// Without GPS (zero Point), yardage must fall back to Hole 1 tee -> green (~350 yd),
+	// never ~11.4M yd from (0, 0), and must never auto-advance.
+	st := sess.Evaluate(Point{})
+	if st == nil {
+		t.Fatal("expected non-nil PlayState")
+	}
+	if st.HoleNumber != 1 {
+		t.Fatalf("expected hole 1, got %d", st.HoleNumber)
+	}
+	expected := int(math.Round(320 * MetersToYards))
+	if math.Abs(float64(st.Yardage.CenterYards-expected)) > 1 {
+		t.Fatalf("expected tee-to-green yardage ~%d yd without GPS, got %d yd", expected, st.Yardage.CenterYards)
+	}
+}
+
 func TestOnionCreekLayoutsRoutingAndNumbering(t *testing.T) {
 	origin := Point{Lat: 30.136, Lon: -97.786}
 	holes := make([]Hole, 27)
