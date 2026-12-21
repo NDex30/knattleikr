@@ -710,8 +710,26 @@ function getMapGreenYardage(): GreenYardage | null {
   return getCartGreenYardage();
 }
 
+function hasGPSFix(): boolean {
+  return latestFix != null && latestFix.fixMode >= 2;
+}
+
 function updateHudYardages(yardage: GreenYardage) {
   yardMidTagEl.textContent = getCustomPin() ? "PIN" : "MID";
+  if (!hasGPSFix()) {
+    yardCenterEl.textContent = "--";
+    if (yardage.hasFrontBack) {
+      rowBackEl.classList.remove("hidden");
+      rowFrontEl.classList.remove("hidden");
+      yardBackEl.textContent = "--";
+      yardFrontEl.textContent = "--";
+    } else {
+      rowBackEl.classList.add("hidden");
+      rowFrontEl.classList.add("hidden");
+    }
+    return;
+  }
+
   yardCenterEl.textContent = String(yardage.centerYards);
   if (yardage.hasFrontBack) {
     rowBackEl.classList.remove("hidden");
@@ -1161,7 +1179,7 @@ function ensureAimMarker(pos: LatLon) {
 }
 
 function renderMeasureOverlay(fromAimDrag = false, fromPinDrag = false) {
-  if (!mapLoaded || !measurePin || !latestFix) return;
+  if (!mapLoaded || !measurePin) return;
   const src = map.getSource("measure-lines") as maplibregl.GeoJSONSource | undefined;
   if (!src) return;
 
@@ -1169,52 +1187,64 @@ function renderMeasureOverlay(fromAimDrag = false, fromPinDrag = false) {
     ensureAimMarker(measurePin);
   }
 
-  const cart: LatLon = { lat: latestFix.lat, lon: latestFix.lon };
-  const toPinYds = Math.round(distanceYards(cart, measurePin));
+  // Use live GPS position when locked; otherwise fall back to the active hole's tee box
+  // so indoor/pre-lock shot planning never measures 11,400,000 yd from (0, 0).
+  const hole = getActiveHole();
+  const origin: LatLon | null = hasGPSFix()
+    ? { lat: latestFix!.lat, lon: latestFix!.lon }
+    : hole?.tee ?? null;
 
-  const features: GeoJSON.Feature[] = [
-    {
+  const features: GeoJSON.Feature[] = [];
+  const approachYardage = getMapGreenYardage();
+
+  if (origin) {
+    const toPinYds = Math.round(distanceYards(origin, measurePin));
+    features.push({
       type: "Feature",
       geometry: {
         type: "LineString",
         coordinates: [
-          [cart.lon, cart.lat],
+          [origin.lon, origin.lat],
           [measurePin.lon, measurePin.lat],
         ],
       },
       properties: { leg: "to-pin" },
-    },
-  ];
+    });
 
-  // Place the aim-point yardage cleanly to the left or right of the dot,
-  // avoiding the right edge and the aim->green line.
-  const approachYardage = getMapGreenYardage();
-  const pinPx = map.project([measurePin.lon, measurePin.lat]);
-  const nearRightEdge = pinPx.x > map.getContainer().clientWidth - 140;
-  const greenOnRight =
-    approachYardage != null &&
-    map.project([approachYardage.centerPoint.lon, approachYardage.centerPoint.lat]).x > pinPx.x + 12;
-  const placeLeft = nearRightEdge || greenOnRight;
-  const desiredAnchor: "left" | "right" = placeLeft ? "right" : "left";
+    // Place the aim-point yardage cleanly to the left or right of the dot,
+    // avoiding the right edge and the aim->green line.
+    const pinPx = map.project([measurePin.lon, measurePin.lat]);
+    const nearRightEdge = pinPx.x > map.getContainer().clientWidth - 140;
+    const greenOnRight =
+      approachYardage != null &&
+      map.project([approachYardage.centerPoint.lon, approachYardage.centerPoint.lat]).x > pinPx.x + 12;
+    const placeLeft = nearRightEdge || greenOnRight;
+    const desiredAnchor: "left" | "right" = placeLeft ? "right" : "left";
 
-  if (!toPinMarker || !toPinBadgeEl || toPinAnchor !== desiredAnchor) {
-    toPinMarker?.remove();
-    toPinBadgeEl = document.createElement("div");
-    toPinBadgeEl.className = "map-yard-badge to-pin";
-    toPinAnchor = desiredAnchor;
-    toPinMarker = new maplibregl.Marker({
-      element: toPinBadgeEl,
-      anchor: desiredAnchor,
-      offset: placeLeft ? [-18, 0] : [18, 0],
-    })
-      .setLngLat([measurePin.lon, measurePin.lat])
-      .addTo(map);
+    if (!toPinMarker || !toPinBadgeEl || toPinAnchor !== desiredAnchor) {
+      toPinMarker?.remove();
+      toPinBadgeEl = document.createElement("div");
+      toPinBadgeEl.className = "map-yard-badge to-pin";
+      toPinAnchor = desiredAnchor;
+      toPinMarker = new maplibregl.Marker({
+        element: toPinBadgeEl,
+        anchor: desiredAnchor,
+        offset: placeLeft ? [-18, 0] : [18, 0],
+      })
+        .setLngLat([measurePin.lon, measurePin.lat])
+        .addTo(map);
+    } else {
+      toPinMarker.setLngLat([measurePin.lon, measurePin.lat]);
+    }
+    toPinBadgeEl.textContent = `${toPinYds} yd`;
+    layupToPinEl.textContent = `${toPinYds} yd`;
   } else {
-    toPinMarker.setLngLat([measurePin.lon, measurePin.lat]);
+    toPinMarker?.remove();
+    toPinMarker = null;
+    toPinBadgeEl = null;
+    toPinAnchor = null;
+    layupToPinEl.textContent = "--";
   }
-  toPinBadgeEl.textContent = `${toPinYds} yd`;
-
-  layupToPinEl.textContent = `${toPinYds} yd`;
 
   if (approachYardage) {
     const greenPt = approachYardage.centerPoint;
@@ -1251,8 +1281,8 @@ function frameActiveHole(rotateTeeToGreen = true) {
   const bounds = new maplibregl.LngLatBounds();
   bounds.extend([anchorA.lon, anchorA.lat]);
   bounds.extend([anchorB.lon, anchorB.lat]);
-  if (latestFix && distanceYards(latestFix, anchorB) < 700) {
-    bounds.extend([latestFix.lon, latestFix.lat]);
+  if (hasGPSFix() && distanceYards(latestFix!, anchorB) < 700) {
+    bounds.extend([latestFix!.lon, latestFix!.lat]);
   }
   if (hole.green.polygon) {
     for (const p of hole.green.polygon) bounds.extend([p.lon, p.lat]);
@@ -1382,14 +1412,7 @@ async function handleTelemetry(msg: StreamMessage) {
     holeParLabel.textContent = latestPlay.par ? `PAR ${latestPlay.par}` : "";
 
     const cartYds = getCartGreenYardage();
-    if (!hasFix) {
-      yardMidTagEl.textContent = getCustomPin() ? "PIN" : "MID";
-      yardCenterEl.textContent = "--";
-      yardBackEl.textContent = "--";
-      yardFrontEl.textContent = "--";
-    } else if (cartYds) {
-      updateHudYardages(cartYds);
-    }
+    if (cartYds) updateHudYardages(cartYds);
     syncClearButton();
 
     if (editMode) updateEditBarTitle();
@@ -1866,8 +1889,8 @@ btnFrameHole.addEventListener("click", () => frameActiveHole(true));
 btnFollow.addEventListener("click", () => {
   followCart = !followCart;
   btnFollow.classList.toggle("active", followCart);
-  if (followCart && latestFix && map) {
-    map.easeTo({ center: [latestFix.lon, latestFix.lat], duration: 350 });
+  if (followCart && hasGPSFix() && map) {
+    map.easeTo({ center: [latestFix!.lon, latestFix!.lat], duration: 350 });
   }
 });
 
