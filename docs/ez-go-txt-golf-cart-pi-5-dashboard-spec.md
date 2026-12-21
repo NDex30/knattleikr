@@ -41,6 +41,17 @@
 
 > **Safety Note:** Set cart Tow/Run switch to **TOW**, key OFF, and disconnect main pack negative before working on 48V wiring. Always verify key-switch terminals with a multimeter.
 
+### Inspected Cart Electrical Baseline & Power TODO
+
+* **Confirmed Installed Hardware:**
+  * **Battery Pack:** 2023 **Eco Battery Gen 2 51.2V 105Ah LiFePO4** (`B-051105-03`, CAN bus; peak charge voltage **58.4V**—verify fuse voltage rating / consider 70V+ fuse headroom if adding a pack-side fuse).
+  * **Motor Controller:** **Navitas TAC2 AC** (`TAC_0850`, `FCC ID: 2A43B-MK3431BLE`).
+  * **Existing 12V System:** Potted finned 48V→12V step-down converter + **SONGLE `SLCH-48VDC-SL-A`** 48V-coil 30A relay + 12-circuit ATC/ATO 12V fuse block (plenty of spare slots).
+* **TODO — Fuse Block Is Key-Switched Only (Confirmed 0V With Key OFF):**
+  * Because the existing 12V fuse block drops to `0V` immediately when the key turns OFF, there is **no Constant 12V** at the fuse block yet.
+  * **Initial / short-term option:** Power the dashboard pod from a spare 10A slot on the existing fuse block and rely on Raspberry Pi OS **read-only `overlayfs`** for SD card crash safety.
+  * **Future fix required for 60s delayed safe shutdown (`HELLA 996152131` + `knattleikr-powerd`):** Add a **Constant 12V** feed—either by rewiring the existing finned 48V→12V converter to constant fused pack voltage and moving the SONGLE 48V relay to switch only the 12V switched leg, or by installing a dual-output reducer (e.g., Reliance 13-030).
+
 ### Wiring Parts List
 
 * **Battery Bay (48V → 12V):**
