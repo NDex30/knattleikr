@@ -9,9 +9,10 @@
   * No CarPlay/Android Auto emulation or speakers required.
   * Dedicated high-accuracy GPS (`gpsd`).
   * Initial data via iPhone hotspot tether + offline tile caching, with a clean internal upgrade path to **onboard cellular (PCIe-to-M.2 LTE/5G HAT+)**—no external USB dongles.
-  * Single-cable 12V power run up the roof strut with dual-stage regulation (48V→12V in battery bay, 12V→5V/5A inside display box).
+  * **Split mounting layout:** Raspberry Pi 5 and power/shutdown electronics mounted inside the **dashboard/glovebox** (cooler, protected, easy access); only the **10.1" display** (and optionally the GPS receiver) mounted up at the roof crossbar.
+  * Dual-stage regulation: 48V→12V in the battery bay; 12V→5V/5A right next to the Pi 5 in the dash (**Apxon #1**) and right behind the roof monitor (**Apxon #2**) to prevent 5V voltage drop up the roof strut.
   * Key-switched automatic boot and **\~60-second delayed safe shutdown** to prevent SD card corruption.
-  * Custom UI planned in **Go (`Fyne` or `Gio`)** with DPI-scaled/relative layouts so future screen resolution upgrades require minimal code changes.
+  * Screen-agnostic web kiosk UI (**Go backend + embedded MapLibre GL JS frontend**) with fluid responsive layout sizing so future screen resolution upgrades require zero code changes.
 
 ---
 
@@ -22,9 +23,9 @@
 | **Compute** | Raspberry Pi 5 | Bought locally (Micro Center Austin). Leave PCIe ribbon port open for future M.2 LTE HAT+. |
 | **Cooling** | Raspberry Pi 5 Active Cooler | PWM blower; requires basic enclosure venting for 100°F+ Austin rounds. |
 | **Display (Current)** | Waveshare 10.1-inch Capacitive Touch Display (Optical Bonding) | 1280×800 (16:10), toughened glass, \~350 nits, HDMI + USB-C 10-pt touch, pulls \~4W (\~800mA at 5V). |
-| **GPS / GNSS** | Columbus V-800 (Mark III) USB GNSS Receiver | 1–10Hz refresh rate, \~2.0m horizontal accuracy, feeds `gpsd` independently of any future cellular modem. |
-| **Mount** | RAM Tough-Claw Small Clamp w/ 75×75mm VESA Plate | U.S.-made vibration-resistant mount. Fits 0.625"–1.14" OD rails (measure EZ-GO crossbar before ordering). |
-| **5V Regulation** | Apxon 2-Pack Waterproof 12V/24V to 5V 5A USB-C Buck Converter | IP68, rated to 176°F. Use **#1** for Pi 5 and **#2** for Waveshare screen to keep Pi power rail clean. |
+| **GPS / GNSS** | Columbus V-800 (Mark III) USB GNSS Receiver *(temporary test unit: Adafruit Ultimate GPS USB / CP2102N)* | 1–10Hz refresh rate, \~2.0m horizontal accuracy, feeds `gpsd` independently of any future cellular modem. Mount on top of front dash/cowl or at roof. |
+| **Mount** | RAM Tough-Claw Clamp + Medium Arm (`RAM-B-201U`) + 75×75mm VESA Plate (`RAM-B-2461U`) | U.S.-made vibration-resistant mount for the roof monitor. Measure EZ-GO crossbar OD first (*Small `RAP-B-400U`*: 0.625"–1.14"; *Medium `RAP-B-404U`*: 1"–1.875"). |
+| **5V Regulation** | Apxon 2-Pack Waterproof 12V/24V to 5V 5A USB-C Buck Converter | IP68, rated to 176°F. Mount **#1** next to Pi 5 in the dash and **#2** right behind the roof monitor (fed by 12V up the strut to eliminate 5V voltage drop). |
 
 ### Future Upgrade Paths (No Rewiring Required)
 
@@ -54,61 +55,74 @@
 
 ### Wiring Parts List
 
-* **Battery Bay (48V → 12V):**
-  * **Reliance 13-030** (36V–48V to 12V 30A Voltage Reducer) — provides both **12V Constant** and **12V Switched** outputs from a single 48V key-switch input. *(Skip if cart's existing 12V board already provides constant + switched 12V with \~4A spare capacity).*
-  * **Blue Sea Systems 5191** MRBF Terminal Fuse Block + **Eaton MRBF-030** 30A 58V DC Fuse (matches full-pack voltage; verify peak charge voltage ≤58V).
-  * **Blue Sea Systems 5065** Waterproof In-Line Fuse Holder + **10A ATO/ATC fuse** (on 12V Constant output).
-  * **Inline 1A–2A Fuse** (60V+ on 48V key input; standard ATO/ATC on 12V switched output).
-  * *Optional Backup:* **CIT Relay A11CSQ48VDC1.2D** (48V coil, 30A SPDT) — only needed if using an existing 12V board that lacks a switched key output.
-* **Single Roof-Strut Run:**
-  * **Ancor 14/3 Marine Tinned Copper Triplex Cable** (25 ft; tag Black→RED, Green→BLK, White→YEL with heat-shrink).
-  * **Deutsch DT 3-Pin Waterproof Connector Kit** (allows unplugging the entire display pod at the roof crossbar).
-* **Inside Dashboard Enclosure:**
-  * **HELLA 996152131** 12V Delay-On-Release Timer Relay (both DIP switches OFF = \~0–90s dial range; set to \~60s).
-  * **PC817 4-Channel Optocoupler Isolation Module** (isolates noisy 12V ignition line from Pi 5's 3.3V GPIO 27; meter output polarity before connecting).
-  * **WAGO 221-413** Compact 3-Conductor Lever-Nuts (internal splitters for easy screen upgrades).
+* **Battery Bay (48V → 12V & Fusing):**
+  * **Path A (Reuse Existing 30A 48V→12V Reducer & SONGLE Relay):** Rewire the existing reducer to constant fused pack voltage and move the SONGLE 48V relay to switch the 12V fuse block (add an optional 60V+ disconnect switch for long-term storage).
+  * **Path B (Dedicated Dual-Output Reducer):** **Reliance 13-030** (or equivalent 36V–48V to 12V 30A reducer rated to **≥60V DC input** for 58.4V LiFePO4 peak charge) providing both **12V Constant** and **12V Switched** outputs.
+  * **Main Pack-Side Fuse (if adding a new pack tap):** **Littelfuse MIDI/AMI 70V-Rated Fuse Holder + 30A–40A 70V MIDI Fuse** *(prefer 70V+ DC rating over a 58V MRBF fuse since the 51.2V Eco Battery charges to **58.4V**)*.
+  * **Blue Sea Systems 5065** Waterproof In-Line Fuse Holder + **10A ATO/ATC fuse** (on 12V Constant feed to dash).
+  * **Inline Fuse Holders:** **1A–2A 60V+ DC fuse** (if tapping 48V key input) and **2A ATO/ATC fuse** (on 12V Switched ignition sense to dash).
+* **Battery Bay → Dashboard Run (Under Floor / Center Tunnel, ~6–10 ft):**
+  * **14/3 Marine Tinned Copper Cable** (or separate 14 AWG Red / Black / Yellow marine wire in split loom) carrying +12V Constant, Ground, and +12V Switched Ignition into the dash.
+* **Inside Dashboard / Glovebox Enclosure (Compute, Power & Safe Shutdown):**
+  * Ventilated ABS/polycarbonate box (protected from direct rain/washdowns; leave ~15–20 mm clearance for Pi 5 Active Cooler & future M.2 LTE HAT+).
+  * **HELLA 996152131** 12V Delay-On-Release Timer Relay + **5-Pin Automotive Relay Socket Pigtail (14–16 AWG)** (both DIP switches OFF = \~0–90s dial range; set to \~60s).
+  * **PC817 4-Channel Optocoupler Isolation Module** (12V input → 3.3V logic output; isolates noisy 12V ignition line from Pi 5's 3.3V GPIO 27; meter output polarity before connecting) + 2× female-to-female Dupont jumper wires.
+  * **WAGO 221-413 / 221-415** Compact Lever-Nuts (internal 12V & GND splitters).
+  * **Apxon #1** (12V→5V 5A USB-C) mounted right beside Pi 5.
+* **Dashboard → Roof Monitor Umbilical (Up Roof Strut, ~10 ft — measure actual route):**
+  * **10 ft Shielded High-Speed Micro-HDMI → HDMI Cable** (Pi 5 → roof monitor video).
+  * **10 ft USB-A → USB-C Data Cable** (Pi 5 → roof monitor touch input).
+  * **16/2 (or 14/2) Marine Tinned Copper Cable** carrying delayed **+12V & GND** up the strut to **Apxon #2** zip-tied right behind the roof monitor *(zero 5V voltage drop, and ready for direct 12V high-brightness screens later)*.
+  * **Optional Quick-Disconnect:** **Pre-wired Deutsch DT 2-Pin Waterproof Pigtails (14–16 AWG)** on the roof 12V lead.
+  * **Optional Roof GPS Run:** **10 ft USB-A extension** if mounting the GPS on the roof (otherwise mount GPS on top of the front cowl/dash with a short 2–3 ft cable straight into the Pi).
+  * **1/2" Braided Wire Loom**, UV-resistant black zip ties, and marine adhesive-lined heat shrink.
 
 ### Wiring Schematic
 
 ```text
-[BATTERY BAY — 48V FULL PACK]
-  Full Pack (+) ── Blue Sea 5191 + 30A 58V MRBF ──┬── Reliance 13-030 (48V+ Constant In)
-                                                  └── Optional Manual Disconnect Switch (long storage)
-  Key Switch (Switched 48V+ ON/RUN) ── 1A–2A 60V+ Inline Fuse ── Reliance 13-030 (48V+ Key In)
-  Full Pack (–) ──────────────────────────────────── Reliance 13-030 (Ground –)
+[BATTERY BAY — 51.2V ECO BATTERY (58.4V PEAK CHARGE)]
+  Full Pack (+) ── 70V+ MIDI Fuse (30A–40A) ──┬── 48V→12V Reducer (+48V Constant In)
+                                              └── Optional 60V+ Disconnect Switch (long storage)
+  Key Switch (Switched 48V+ ON/RUN) ── 1A–2A 60V+ Inline Fuse ── Reducer Key In / SONGLE 48V Relay
+  Full Pack (–) ──────────────────────────────────────────────── Reducer (Ground –)
 
-[BATTERY BAY — 12V OUTPUTS FROM RELIANCE 13-030]
-  12V Constant (+) ── Blue Sea 5065 (10A ATO/ATC) ── Pin 1: Black (tag RED)  ──┐
-  Ground (–)       ───────────────────────────────── Pin 2: Green (tag BLK) ──┼─ Ancor 14/3
-  12V Switched (+) ── Inline 1A–2A ATO/ATC Fuse   ── Pin 3: White (tag YEL) ──┘  (up roof strut)
-                                                                                       │
-                                                                          Deutsch DT 3-Pin Plug
-                                                                                       │
-[DASHBOARD BOX — POWER & SAFE SHUTDOWN]                                                ▼
-  Pin 1 (+12V Const) ── HELLA 996152131 Pin 30
-  Pin 2 (Ground –)   ── HELLA 996152131 Pin 31  &  PC817 IN(–)  &  Wago GND
-  Pin 3 (+12V IGN)   ──┬── HELLA 996152131 Pin 15 (starts ~60s countdown on key-off)
-                       └── PC817 Optocoupler CH1 IN(+)  ──[isolated 3.3V]──► Pi 5 GPIO 27 (Pin 13) + GND (Pin 14)
+[BATTERY BAY → DASHBOARD (14/3 MARINE CABLE, ~6–10 FT)]
+  12V Constant (+) ── Blue Sea 5065 (10A ATO/ATC) ── RED ──┐
+  Ground (–)       ───────────────────────────────── BLK ──┼─► Into Dash Enclosure
+  12V Switched (+) ── Inline 2A ATO/ATC Fuse      ── YEL ──┘
+
+[DASHBOARD / GLOVEBOX ENCLOSURE — COMPUTE & SAFE SHUTDOWN]
+  RED (+12V Const) ── HELLA 996152131 Pin 30
+  BLK (Ground –)   ── HELLA 996152131 Pin 31  &  PC817 IN(–)  &  WAGO GND Bus
+  YEL (+12V IGN)   ──┬── HELLA 996152131 Pin 15 (starts ~60s countdown on key-off)
+                     └── PC817 Optocoupler CH1 IN(+) ──[isolated 3.3V]──► Pi 5 GPIO 27 (Pin 13) + GND (Pin 14)
 
   HELLA 996152131 Pin 87 (Delayed +12V Out)
-    └── WAGO 221-413 Splitter
-          ├── Apxon #1 (5V/5A USB-C) ──► Raspberry Pi 5
-          └── Apxon #2 (5V/5A USB-C) ──► Waveshare 10.1" (or direct 12V screen later)
+    └── WAGO 221 Splitter (+12V & GND)
+          ├── Apxon #1 (5V/5A USB-C, short lead) ──► Raspberry Pi 5 (in dash)
+          └── 16/2 Delayed 12V + GND ──────────────┐
+                                                   │
+[ROOF-STRUT UMBILICAL (~10 FT IN 1/2" LOOM)]       │
+  Pi 5 Micro-HDMI ── 10 ft Micro-HDMI→HDMI ────────┼──► Roof Monitor HDMI
+  Pi 5 USB-A      ── 10 ft USB-A→USB-C     ────────┼──► Roof Monitor Touch
+  Pi 5 USB-A      ── (Optional 10 ft USB)  ────────┼──► GPS (Roof or Front Dash Cowl)
+  Delayed 12V/GND ── [Optional 2-Pin Deutsch] ─────┴──► Apxon #2 (behind monitor) ──► Roof Monitor 5V USB-C
+                                                        (or bypass Apxon #2 for direct 12V screen later)
 ```
 
 ### Safe Shutdown Sequence
 
-1. **Key ON:** Reliance 13-030 outputs +12V Switched on Pin 3 → HELLA relay closes immediately → both Apxon converters power up → Pi 5 cold-boots into the Go dashboard.
-2. **Key OFF (`t = 0s`):** +12V Switched drops to 0V; +12V Constant stays live on Pin 1 → PC817 releases **GPIO 27** → HELLA relay starts \~60-second countdown.
-3. **Debounce (`t = 3–5s`):** Software daemon verifies **GPIO 27** stays LOW for 3–5 seconds (ignoring brief key bumps) and calls `systemctl poweroff`.
-4. **Clean Halt & Cut (`t = 10–15s` → `t = 60s`):** Pi halts cleanly with \~45 seconds to spare; HELLA relay cuts 12V completely to Pi and screen. *(Leave default Pi 5 EEPROM power-off settings alone rather than setting `POWER_OFF_ON_HALT=1` to avoid buck-converter overshoot reboots.)*
+1. **Key ON:** +12V Switched arrives on YEL → HELLA relay closes immediately → both Apxon converters (dash Pi 5 + roof monitor) power up → Pi 5 cold-boots into the Knattleikr kiosk.
+2. **Key OFF (`t = 0s`):** +12V Switched drops to 0V; +12V Constant stays live on RED → PC817 releases **GPIO 27** → HELLA relay starts \~60-second countdown.
+3. **Debounce (`t = 4s`):** `knattleikr-powerd` verifies **GPIO 27** stays LOW for 4 seconds (ignoring brief key bumps) and calls `systemctl poweroff`.
+4. **Clean Halt & Cut (`t = 10–15s` → `t = 60s`):** Pi halts cleanly with \~45 seconds to spare; HELLA relay cuts delayed 12V completely to both the dash Pi and roof monitor. *(Leave default Pi 5 EEPROM power-off settings alone rather than setting `POWER_OFF_ON_HALT=1` to avoid buck-converter overshoot reboots.)*
 
 ---
 
-## 4. Software & OS Configuration Plan
+## 4. Software & OS Configuration Status
 
-* **OS:** Raspberry Pi OS with **read-only overlay filesystem** enabled in `raspi-config` for belt-and-suspenders SD card protection.
-* **GPS:** `gpsd` reading NMEA data from the Columbus V-800 Mark III USB receiver.
-* **Networking:** `NetworkManager` (`nmcli`) auto-tethering to iPhone 17 Pro Max hotspot; later expandable to M.2 LTE via `ModemManager`.
-* **Application:** Custom touch UI in **Go (`Fyne` or `Gio`)** using relative/DPI-scaled layout sizing (16:10 aspect ratio: 1280×800 now, 1920×1200 later) + offline course/tile caching.
-* **Next Step (Ready to Build):** Lightweight Go daemon + `systemd` unit that monitors and debounces **GPIO 27** (Pin 13) for 3–5 seconds and triggers `systemctl poweroff`.
+* **OS:** Raspberry Pi OS 64-bit (Debian 13 Trixie) with optional **read-only overlay filesystem** (`overlayfs`) + writable `/var/lib/knattleikr` data partition as belt-and-suspenders SD card protection.
+* **GPS:** `gpsd` reading NMEA data from USB GNSS receiver (`/dev/ttyUSB0` + `USBAUTO="true"`).
+* **Networking & OTA:** `NetworkManager` (`nmcli`) on home Wi-Fi (`DexFi`) for automatic GitHub Releases OTA updates (`knattleikr-updater.timer` locked to `KNATTLEIKR_ALLOWED_SSID="DexFi"`), expandable to iPhone hotspot or internal M.2 LTE via `ModemManager`.
+* **Application:** Custom Go server + embedded **MapLibre GL JS** touch dashboard (`knattleikr`) with offline course/tile caching, Onion Creek 27-hole layouts, draggable aim point & green pin, live MPH, and tee-to-green fallback when GPS has no fix.
+* **Safe Shutdown Daemon:** `knattleikr-powerd` (Go `gpiod` daemon + `systemd` unit) built and ready to bench-test (`-dry-run`) once GPIO 27 + PC817 + HELLA relay are wired.
