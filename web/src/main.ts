@@ -173,6 +173,8 @@ const DEFAULT_TILE_SOURCE: TileSourceInfo = {
 
 const LAYUP_ARCS_YARDS = [100, 150, 200];
 const TILE_SOURCE_STORAGE_KEY = "knattleikr.tileSource";
+const MPS_TO_MPH = 2.2369362920544;
+const SPEED_DEADBAND_MPS = 0.5; // ~1.1 mph: prevents parked GPS drift flickering 0/1 mph
 
 // DOM references
 const connDot = document.getElementById("conn-dot")!;
@@ -196,6 +198,7 @@ const layupToPinEl = document.getElementById("layup-to-pin")!;
 const layupToGreenEl = document.getElementById("layup-to-green")!;
 const accReadoutEl = document.getElementById("acc-readout")!;
 const coordsReadoutEl = document.getElementById("coords-readout")!;
+const speedMphEl = document.getElementById("speed-mph")!;
 const noGpsHintEl = document.getElementById("no-gps-hint")!;
 const simHintEl = document.getElementById("sim-hint")!;
 const mapContainer = document.getElementById("map")!;
@@ -1376,6 +1379,13 @@ async function handleTelemetry(msg: StreamMessage) {
   coordsReadoutEl.textContent = hasFix
     ? `${msg.fix.lat.toFixed(5)}, ${msg.fix.lon.toFixed(5)}`
     : "Waiting for GPS lock…";
+  if (hasFix) {
+    const speedMps = Number.isFinite(msg.fix.speedMps) ? Math.max(0, msg.fix.speedMps) : 0;
+    const mph = speedMps < SPEED_DEADBAND_MPS ? 0 : Math.round(speedMps * MPS_TO_MPH);
+    speedMphEl.textContent = String(mph);
+  } else {
+    speedMphEl.textContent = "--";
+  }
 
   if (latestPlay && latestPlay.courseId !== activeCourse?.id) {
     activeCourse = await fetchActiveCourse();
@@ -1987,6 +1997,7 @@ function connectStream() {
   ws.addEventListener("close", () => {
     connDot.classList.remove("online");
     gpsStatusEl.textContent = "Reconnecting…";
+    speedMphEl.textContent = "--";
     window.setTimeout(connectStream, 1500);
   });
 }

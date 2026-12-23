@@ -354,6 +354,36 @@ body,
   color: var(--accent-green);
 }
 
+.speed-bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.speed-readout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.speed-val {
+  font-size: clamp(1.35rem, 3.3vmin, 1.95rem);
+  font-weight: 800;
+  line-height: 1;
+  color: var(--text-primary);
+}
+
+.speed-unit {
+  font-size: clamp(0.72rem, 1.45vmin, 0.86rem);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
 .label {
   font-size: clamp(0.68rem, 1.35vmin, 0.8rem);
   font-weight: 700;
