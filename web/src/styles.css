@@ -117,9 +117,9 @@ body,
 /* Top Bar */
 .hud-top {
   position: absolute;
-  top: var(--pad);
-  left: var(--pad);
-  right: var(--pad);
+  top: calc(var(--pad) + env(safe-area-inset-top, 0px));
+  left: calc(var(--pad) + env(safe-area-inset-left, 0px));
+  right: calc(var(--pad) + env(safe-area-inset-right, 0px));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -272,8 +272,8 @@ body,
 /* Main Yardage Panel */
 .hud-panel {
   position: absolute;
-  left: var(--pad);
-  bottom: var(--pad);
+  left: calc(var(--pad) + env(safe-area-inset-left, 0px));
+  bottom: calc(var(--pad) + env(safe-area-inset-bottom, 0px));
   width: clamp(12.5rem, 22vw, 17.5rem);
   background: var(--bg-card);
   border: 1px solid var(--border-card);
@@ -455,8 +455,8 @@ body,
 /* Right Controls */
 .hud-controls {
   position: absolute;
-  right: var(--pad);
-  bottom: var(--pad);
+  right: calc(var(--pad) + env(safe-area-inset-right, 0px));
+  bottom: calc(var(--pad) + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
@@ -940,7 +940,11 @@ body,
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: var(--pad);
+  padding:
+    calc(var(--pad) + env(safe-area-inset-top, 0px))
+    calc(var(--pad) + env(safe-area-inset-right, 0px))
+    calc(var(--pad) + env(safe-area-inset-bottom, 0px))
+    calc(var(--pad) + env(safe-area-inset-left, 0px));
   gap: clamp(0.4rem, 1.4vmin, 1rem);
   overflow: hidden;
 }
