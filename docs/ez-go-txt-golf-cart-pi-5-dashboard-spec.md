@@ -7,6 +7,11 @@
 * **Goal:** Replace a heat-sensitive iPad mini with a custom, rugged **10.1-inch Raspberry Pi 5** navigation and yardage dashboard.
 * **Key Requirements:**
   * No CarPlay/Android Auto emulation or speakers required.
+  * **Phase 1 Wireless iPad Option (Simplest First Install):**
+    * Mount the Pi 5 + HELLA `996152131` + PC817 + Apxon #1 in a compact ventilated splash-protected box **under the seat** right beside the 12V fuse block (zero long power runs, inches from the Navitas TAC2 BLE controller).
+    * Mount an **iPad 9th Gen** (in a VESA tablet cradle on the reusable `RAM-B-2461U` roof mount), charged via the existing dash 12V USB port, connected wirelessly to the Pi's automatic **`Knattleikr`** fallback Wi-Fi AP (`http://knattleikr.local:8080`, fullscreen PWA).
+    * Route only the waterproof **NaviSys `GR-U01U`** USB cable out from under the seat to a clear-sky spot (underside of plastic canopy, roof strut, or front dash cowl).
+  * **Phase 2 Wired Roof Monitor Upgrade:** Reuse the same `RAM-B-2461U` VESA mount and run the HDMI / USB-C / 16/2 12V umbilical up the roof strut if upgrading to a sunlight-readable wired screen for summer heat.
   * Dedicated high-accuracy GPS (`gpsd`).
   * Initial data via iPhone hotspot tether + offline tile caching, with a clean internal upgrade path to **onboard cellular (PCIe-to-M.2 LTE/5G HAT+)**—no external USB dongles.
   * **Split mounting layout:** Raspberry Pi 5 and power/shutdown electronics mounted inside the **dashboard/glovebox** (cooler, protected, easy access); only the **10.1" display** (and optionally the GPS receiver) mounted up at the roof crossbar.
@@ -23,7 +28,7 @@
 | **Compute** | Raspberry Pi 5 | Bought locally (Micro Center Austin). Leave PCIe ribbon port open for future M.2 LTE HAT+. |
 | **Cooling** | Raspberry Pi 5 Active Cooler | PWM blower; requires basic enclosure venting for 100°F+ Austin rounds. |
 | **Display (Current)** | Waveshare 10.1-inch Capacitive Touch Display (Optical Bonding) | 1280×800 (16:10), toughened glass, \~350 nits, HDMI + USB-C 10-pt touch, pulls \~4W (\~800mA at 5V). |
-| **GPS / GNSS** | Columbus V-800 (Mark III) USB GNSS Receiver *(temporary test unit: Adafruit Ultimate GPS USB / CP2102N)* | 1–10Hz refresh rate, \~2.0m horizontal accuracy, feeds `gpsd` independently of any future cellular modem. Mount on top of front dash/cowl or at roof. |
+| **GPS / GNSS** | NaviSys `GR-U01U` USB GNSS Receiver *(temporary test unit: Adafruit Ultimate GPS USB / CP2102N)* | u-blox M10 (4 concurrent constellations: GPS/GLONASS/Galileo/BeiDou + WAAS), **1.5 m CEP**, IP67 waterproof, -40°C to +85°C, 1.5 m USB-A cable, feeds `gpsd` independently of any future cellular modem. Mount with clear sky view (roof/underside of plastic canopy, front cowl/dash, or rear strut). |
 | **Mount** | RAM Tough-Claw Clamp + Medium Arm (`RAM-B-201U`) + 75×75mm VESA Plate (`RAM-B-2461U`) | U.S.-made vibration-resistant mount for the roof monitor. Measure EZ-GO crossbar OD first (*Small `RAP-B-400U`*: 0.625"–1.14"; *Medium `RAP-B-404U`*: 1"–1.875"). |
 | **5V Regulation** | Apxon 2-Pack Waterproof 12V/24V to 5V 5A USB-C Buck Converter | IP68, rated to 176°F. Mount **#1** next to Pi 5 in the dash and **#2** right behind the roof monitor (fed by 12V up the strut to eliminate 5V voltage drop). |
 
