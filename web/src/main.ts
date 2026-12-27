@@ -11,6 +11,7 @@ import {
   destinationPoint,
   distanceYards,
 } from "./geo";
+import { CartDashboardUI, CartTelemetry } from "./cart-ui";
 
 interface GPSFix {
   timestamp: string;
@@ -54,6 +55,7 @@ interface StreamMessage {
   offline: boolean;
   fix: GPSFix;
   play?: PlayState;
+  cart?: CartTelemetry;
 }
 
 interface TileSourceInfo {
@@ -212,6 +214,7 @@ const btnEditDone = document.getElementById("btn-edit-done")!;
 const btnOpenPinEditor = document.getElementById("btn-open-pin-editor")!;
 
 const btnCourses = document.getElementById("btn-courses")!;
+const btnCartMode = document.getElementById("btn-cart-mode")!;
 const btnFindCourseCta = document.getElementById("btn-find-course-cta")!;
 const btnHolePrev = document.getElementById("btn-hole-prev")!;
 const btnHoleNext = document.getElementById("btn-hole-next")!;
@@ -259,8 +262,10 @@ let editTarget: "green" | "tee" = "green";
 
 let latestFix: GPSFix | null = null;
 let latestPlay: PlayState | null = null;
+let latestCart: CartTelemetry | null = null;
 let activeCourse: Course | null = null;
 let renderedHoleKey: string | null = null;
+let cartUI: CartDashboardUI;
 
 // Prefetch polling & course search debounce state
 const prefetchTimers = new Map<string, number>();
@@ -1363,6 +1368,12 @@ async function handleTelemetry(msg: StreamMessage) {
 
   latestFix = msg.fix;
   latestPlay = msg.play ?? null;
+  if (msg.cart) {
+    latestCart = msg.cart;
+    if (cartUI?.isOpen()) {
+      cartUI.render(latestCart);
+    }
+  }
   isSimMode = msg.mode === "sim";
   isOffline = msg.offline;
 
@@ -1951,6 +1962,49 @@ const openCoursesModal = () => {
     void searchNearbyOSM();
   }
 };
+async function openCartMode() {
+  cartUI.setOpen(true);
+  if (latestCart) cartUI.render(latestCart);
+  try {
+    const resp = await fetch("/api/v1/cart/connect", { method: "POST" });
+    const snap = (await resp.json()) as CartTelemetry;
+    latestCart = snap;
+    cartUI.render(snap);
+  } catch (err) {
+    console.error("cart connect failed", err);
+  }
+}
+
+async function closeCartMode() {
+  cartUI.setOpen(false);
+  try {
+    const resp = await fetch("/api/v1/cart/disconnect", { method: "POST" });
+    if (resp.ok) {
+      latestCart = (await resp.json()) as CartTelemetry;
+    }
+  } catch (err) {
+    console.error("cart disconnect failed", err);
+  }
+}
+
+cartUI = new CartDashboardUI(
+  () => void closeCartMode(),
+  async () => {
+    try {
+      await fetch("/api/v1/cart/disconnect", { method: "POST" });
+    } catch {
+      // Ignore disconnect errors before retrying.
+    }
+    await openCartMode();
+  }
+);
+btnCartMode.addEventListener("click", () => void openCartMode());
+window.addEventListener("beforeunload", () => {
+  if (cartUI.isOpen()) {
+    navigator.sendBeacon("/api/v1/cart/disconnect");
+  }
+});
+
 btnCourses.addEventListener("click", openCoursesModal);
 btnFindCourseCta.addEventListener("click", () => {
   openCoursesModal();

@@ -46,5 +46,6 @@ docs/*.JPG
 docs/*.jpg
 docs/*.HEIC
 docs/*.heic
+docs/*.apk
 .DS_Store
 

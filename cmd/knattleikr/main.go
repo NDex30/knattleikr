@@ -16,6 +16,7 @@ import (
 	"github.com/NDex30/knattleikr/internal/api"
 	"github.com/NDex30/knattleikr/internal/golf"
 	"github.com/NDex30/knattleikr/internal/gps"
+	"github.com/NDex30/knattleikr/internal/navitas"
 	"github.com/NDex30/knattleikr/internal/osm"
 	"github.com/NDex30/knattleikr/internal/store"
 	"github.com/NDex30/knattleikr/internal/tiles"
@@ -34,8 +35,9 @@ func main() {
 		simLon     = flag.Float64("sim-lon", gps.DefaultSimLon, "initial simulated GPS longitude")
 		tileSource = flag.String("tile-source", "esri", "default satellite tile source: esri (z19), usgs (z16), or local-<name>")
 		mbtiles    = flag.String("mbtiles", "", "optional path to a local .mbtiles archive (sets it as default tile source)")
-		offline    = flag.Bool("offline", false, "disable upstream tile and OSM fetches (cache-only mode)")
-		webDir     = flag.String("web-dir", "", "optional directory to serve frontend from disk instead of embedded bundle")
+		offline     = flag.Bool("offline", false, "disable upstream tile and OSM fetches (cache-only mode)")
+		navitasAddr = flag.String("navitas-addr", "", "optional Navitas BLE MAC address (empty auto-discovers TAC_*)")
+		webDir      = flag.String("web-dir", "", "optional directory to serve frontend from disk instead of embedded bundle")
 	)
 	flag.Parse()
 
@@ -133,9 +135,18 @@ func main() {
 		}
 	}
 
+	var cartMgr navitas.Manager
+	if *gpsMode == "sim" {
+		cartMgr = navitas.NewSimManager()
+	} else {
+		cartMgr = navitas.NewBLEManager(*navitasAddr, "TAC_", logger)
+	}
+	defer cartMgr.Close()
+
 	osmClient := osm.NewClient("", "", "")
 	apiServer := api.NewServer(provider, tileProxy, courseStore, osmClient, session, selectedTileSource, staticFS, logger)
 	apiServer.SetVersion(buildVersion)
+	apiServer.SetCartManager(cartMgr)
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           apiServer,

@@ -33,6 +33,37 @@
             <button class="hole-nav-btn" id="btn-hole-next" type="button" aria-label="Next hole">▶</button>
           </div>
           <button class="pill action-pill" id="btn-courses" type="button">COURSES</button>
+          <button
+            class="pill action-pill cart-switch-btn"
+            id="btn-cart-mode"
+            type="button"
+            title="Cart Dashboard"
+            aria-label="Cart Dashboard"
+          >
+            <svg
+              class="cart-icon"
+              viewBox="0 0 28 22"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <!-- Canopy roof + front/rear roof struts -->
+              <path d="M5 3h14" />
+              <path d="M7 3v9" />
+              <path d="M17.5 3l2 9" />
+              <!-- Seat backrest + cart body -->
+              <path d="M11 8.5v3.5" />
+              <path d="M3 12h18.5a2 2 0 0 1 2 2v2a1 1 0 0 1-1 1H20" />
+              <path d="M15 17h-5" />
+              <path d="M5 17H4a1 1 0 0 1-1-1v-4" />
+              <!-- Wheels -->
+              <circle cx="7.5" cy="17.5" r="2.5" />
+              <circle cx="17.5" cy="17.5" r="2.5" />
+            </svg>
+          </button>
         </div>
       </header>
 
@@ -120,6 +151,47 @@
           SIM MOVE
         </button>
       </nav>
+
+      <!-- Full-Screen Navitas Cart Telemetry Dashboard (connects BLE only while open) -->
+      <section class="cart-screen hidden" id="cart-screen" aria-label="Cart Dashboard">
+        <header class="cart-top">
+          <button class="pill action-pill cart-back-btn" id="btn-golf-mode" type="button">◀ GOLF</button>
+          <div class="cart-top-right">
+            <div class="pill status-pill" id="cart-ble-pill">
+              <span class="dot" id="cart-ble-dot" aria-hidden="true"></span>
+              <span id="cart-ble-status">Disconnected</span>
+            </div>
+            <button class="pill action-pill hidden" id="btn-cart-reconnect" type="button">RETRY</button>
+          </div>
+        </header>
+
+        <main class="cart-cluster">
+          <div class="cart-gauge-slot slot-soc">
+            <div class="cart-gauge" id="gauge-soc"></div>
+          </div>
+
+          <div class="cart-gauge-slot slot-speed">
+            <div class="cart-gauge cart-gauge-hero" id="gauge-speed"></div>
+            <div class="cart-prnd" aria-label="Gear indicator">
+              <span class="gear-letter" id="gear-p">P</span>
+              <span class="gear-letter" id="gear-r">R</span>
+              <span class="gear-letter" id="gear-n">N</span>
+              <span class="gear-letter" id="gear-d">D</span>
+            </div>
+          </div>
+
+          <div class="cart-gauge-slot slot-power">
+            <div class="cart-gauge" id="gauge-power"></div>
+            <div class="cart-power-meta" id="cart-power-meta">CTRL --°F · -- A</div>
+          </div>
+        </main>
+
+        <footer class="cart-bottom">
+          <div class="cart-metric" id="cart-odometer">-- Miles</div>
+          <div class="cart-status-pill" id="cart-status-pill">Connecting to Navitas…</div>
+          <div class="cart-metric" id="cart-hours">-- H</div>
+        </footer>
+      </section>
 
       <!-- Hole Picker & Course Layout Popover -->
       <div class="modal-backdrop hidden" id="hole-modal">

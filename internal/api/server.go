@@ -13,6 +13,7 @@ import (
 
 	"github.com/NDex30/knattleikr/internal/golf"
 	"github.com/NDex30/knattleikr/internal/gps"
+	"github.com/NDex30/knattleikr/internal/navitas"
 	"github.com/NDex30/knattleikr/internal/osm"
 	"github.com/NDex30/knattleikr/internal/store"
 	"github.com/NDex30/knattleikr/internal/system"
@@ -30,6 +31,7 @@ type Server struct {
 	courses       *store.CourseStore
 	osm           *osm.Client
 	session       *golf.Session
+	cart          navitas.Manager
 	defaultSource tiles.Source
 	version       string
 	webFS         fs.FS
@@ -50,12 +52,13 @@ type TileSourceInfo struct {
 }
 
 type StreamMessage struct {
-	Type    string          `json:"type"`
-	Version string          `json:"version,omitempty"`
-	Mode    string          `json:"mode"`
-	Offline bool            `json:"offline"`
-	Fix     gps.Fix         `json:"fix"`
-	Play    *golf.PlayState `json:"play,omitempty"`
+	Type    string             `json:"type"`
+	Version string             `json:"version,omitempty"`
+	Mode    string             `json:"mode"`
+	Offline bool               `json:"offline"`
+	Fix     gps.Fix            `json:"fix"`
+	Play    *golf.PlayState    `json:"play,omitempty"`
+	Cart    *navitas.Telemetry `json:"cart,omitempty"`
 }
 
 type HealthResponse struct {
@@ -166,6 +169,10 @@ func NewServer(
 	mux.HandleFunc("POST /api/v1/session/hole", s.handleSelectHole)
 	mux.HandleFunc("POST /api/v1/session/layout", s.handleSelectLayout)
 
+	mux.HandleFunc("GET /api/v1/cart", s.handleGetCart)
+	mux.HandleFunc("POST /api/v1/cart/connect", s.handleConnectCart)
+	mux.HandleFunc("POST /api/v1/cart/disconnect", s.handleDisconnectCart)
+
 	if webFS != nil {
 		mux.Handle("GET /", http.FileServer(http.FS(webFS)))
 	}
@@ -181,6 +188,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // SetVersion attaches a build version string (e.g. git SHA) so kiosk clients auto-reload after OTA updates.
 func (s *Server) SetVersion(v string) {
 	s.version = v
+}
+
+// SetCartManager attaches the on-demand Navitas BLE telemetry manager.
+func (s *Server) SetCartManager(m navitas.Manager) {
+	s.cart = m
 }
 
 func (s *Server) broadcastSessionChange() {
@@ -304,8 +316,12 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	writeFix := func(fix gps.Fix) error {
+	writeFrame := func(fix gps.Fix, cartSnap *navitas.Telemetry) error {
 		play := s.session.Evaluate(fixPoint(fix))
+		if cartSnap == nil && s.cart != nil {
+			snap := s.cart.Snapshot()
+			cartSnap = &snap
+		}
 		writeCtx, writeCancel := context.WithTimeout(ctx, 5*time.Second)
 		defer writeCancel()
 		return wsjson.Write(writeCtx, conn, StreamMessage{
@@ -315,10 +331,15 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			Offline: s.tiles.Offline(),
 			Fix:     fix,
 			Play:    play,
+			Cart:    cartSnap,
 		})
 	}
 
 	fixes := s.gps.Subscribe(ctx)
+	var cartCh <-chan navitas.Telemetry
+	if s.cart != nil {
+		cartCh = s.cart.Subscribe(ctx)
+	}
 	for {
 		sessionCh := s.sessionNotifyChan()
 		select {
@@ -329,15 +350,58 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if err := writeFix(fix); err != nil {
+			if err := writeFrame(fix, nil); err != nil {
+				return
+			}
+		case cartSnap, ok := <-cartCh:
+			if !ok {
+				cartCh = nil
+				continue
+			}
+			snapCopy := cartSnap
+			if err := writeFrame(s.gps.Latest(), &snapCopy); err != nil {
 				return
 			}
 		case <-sessionCh:
-			if err := writeFix(s.gps.Latest()); err != nil {
+			if err := writeFrame(s.gps.Latest(), nil); err != nil {
 				return
 			}
 		}
 	}
+}
+
+func (s *Server) handleGetCart(w http.ResponseWriter, _ *http.Request) {
+	if s.cart == nil {
+		writeJSON(w, http.StatusOK, navitas.Telemetry{State: navitas.StateDisconnected, Gear: "N", StatusMessage: "Unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cart.Snapshot())
+}
+
+func (s *Server) handleConnectCart(w http.ResponseWriter, _ *http.Request) {
+	if s.cart == nil {
+		http.Error(w, "cart telemetry unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := s.cart.Connect(); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, navitas.Telemetry{
+			State:         navitas.StateError,
+			Gear:          "N",
+			Error:         err.Error(),
+			StatusMessage: err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cart.Snapshot())
+}
+
+func (s *Server) handleDisconnectCart(w http.ResponseWriter, _ *http.Request) {
+	if s.cart == nil {
+		writeJSON(w, http.StatusOK, navitas.Telemetry{State: navitas.StateDisconnected, Gear: "N", StatusMessage: "Disconnected"})
+		return
+	}
+	_ = s.cart.Disconnect()
+	writeJSON(w, http.StatusOK, s.cart.Snapshot())
 }
 
 func (s *Server) handleSimFix(w http.ResponseWriter, r *http.Request) {
