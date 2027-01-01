@@ -181,6 +181,23 @@ func TestHealthSimFixCourseSelectionAndWebSocketStream(t *testing.T) {
 		t.Fatalf("unexpected health response: %+v", health)
 	}
 
+	// 5b. Telemetry HTTP snapshot returns current hole/fix with Cache-Control: no-store.
+	tResp, err := http.Get(srv.URL + "/api/v1/telemetry")
+	if err != nil {
+		t.Fatalf("telemetry GET: %v", err)
+	}
+	defer tResp.Body.Close()
+	if tResp.StatusCode != http.StatusOK || tResp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected telemetry status/cache headers: %d %q", tResp.StatusCode, tResp.Header.Get("Cache-Control"))
+	}
+	var snap StreamMessage
+	if err := json.NewDecoder(tResp.Body).Decode(&snap); err != nil {
+		t.Fatalf("decode telemetry: %v", err)
+	}
+	if snap.Type != "telemetry" || snap.Play == nil || snap.Play.HoleNumber != 2 {
+		t.Fatalf("unexpected telemetry snapshot: %+v", snap)
+	}
+
 	// 6. Manual green pin override updates active course and recalculates yardage.
 	ovReq, _ := http.NewRequest(
 		http.MethodPut,

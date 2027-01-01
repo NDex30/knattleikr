@@ -171,6 +171,7 @@ func NewServer(
 	mux.HandleFunc("POST /api/v1/system/hotspot-update", s.handleHotspotUpdate)
 	mux.HandleFunc("GET /api/v1/tiles/{source}/{z}/{x}/{y}", s.handleTile)
 	mux.HandleFunc("GET /api/v1/stream", s.handleStream)
+	mux.HandleFunc("GET /api/v1/telemetry", s.handleTelemetry)
 	mux.HandleFunc("POST /api/v1/dev/sim-fix", s.handleSimFix)
 
 	mux.HandleFunc("GET /api/v1/courses", s.handleListCourses)
@@ -362,6 +363,27 @@ func (s *Server) handleTile(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(tile.Data)
 }
 
+func (s *Server) buildTelemetryMessage(fix gps.Fix, cartSnap *navitas.Telemetry) StreamMessage {
+	play := s.session.Evaluate(fixPoint(fix))
+	if cartSnap == nil && s.cart != nil {
+		snap := s.cart.Snapshot()
+		cartSnap = &snap
+	}
+	return StreamMessage{
+		Type:    "telemetry",
+		Version: s.version,
+		Mode:    s.gps.Mode(),
+		Offline: s.tiles.Offline(),
+		Fix:     fix,
+		Play:    play,
+		Cart:    cartSnap,
+	}
+}
+
+func (s *Server) handleTelemetry(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildTelemetryMessage(s.gps.Latest(), nil))
+}
+
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Allow local Vite dev server origins in dev mode.
@@ -385,23 +407,15 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	var lastWrite time.Time
 	writeFrame := func(fix gps.Fix, cartSnap *navitas.Telemetry) error {
-		play := s.session.Evaluate(fixPoint(fix))
-		if cartSnap == nil && s.cart != nil {
-			snap := s.cart.Snapshot()
-			cartSnap = &snap
-		}
 		writeCtx, writeCancel := context.WithTimeout(ctx, 5*time.Second)
 		defer writeCancel()
-		return wsjson.Write(writeCtx, conn, StreamMessage{
-			Type:    "telemetry",
-			Version: s.version,
-			Mode:    s.gps.Mode(),
-			Offline: s.tiles.Offline(),
-			Fix:     fix,
-			Play:    play,
-			Cart:    cartSnap,
-		})
+		if err := wsjson.Write(writeCtx, conn, s.buildTelemetryMessage(fix, cartSnap)); err != nil {
+			return err
+		}
+		lastWrite = time.Now()
+		return nil
 	}
 
 	fixes := s.gps.Subscribe(ctx)
@@ -409,6 +423,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if s.cart != nil {
 		cartCh = s.cart.Subscribe(ctx)
 	}
+	heartbeat := time.NewTicker(2 * time.Second)
+	defer heartbeat.Stop()
+
 	for {
 		sessionCh := s.sessionNotifyChan()
 		select {
@@ -434,6 +451,14 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		case <-sessionCh:
 			if err := writeFrame(s.gps.Latest(), nil); err != nil {
 				return
+			}
+		case <-heartbeat.C:
+			// Emit periodic keepalive telemetry even when gpsd is quiet so iPadOS
+			// Safari/PWA clients can reliably distinguish live vs stalled sockets.
+			if lastWrite.IsZero() || time.Since(lastWrite) >= 2*time.Second {
+				if err := writeFrame(s.gps.Latest(), nil); err != nil {
+					return
+				}
 			}
 		}
 	}
@@ -871,6 +896,7 @@ func (s *Server) handleDeleteOverride(w http.ResponseWriter, r *http.Request) {
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }

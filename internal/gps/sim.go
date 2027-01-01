@@ -71,19 +71,14 @@ func (s *SimProvider) SetFix(lat, lon float64, heading *float64, speedMps float6
 	}
 	s.current = next
 
-	targets := make([]chan Fix, 0, len(s.subs))
 	for ch := range s.subs {
-		targets = append(targets, ch)
-	}
-	s.mu.Unlock()
-
-	for _, ch := range targets {
 		select {
 		case ch <- next:
 		default:
 			// Drop stale frame if subscriber is backed up.
 		}
 	}
+	s.mu.Unlock()
 	return next
 }
 
@@ -105,8 +100,8 @@ func (s *SimProvider) Subscribe(ctx context.Context) <-chan Fix {
 		defer func() {
 			s.mu.Lock()
 			delete(s.subs, ch)
-			s.mu.Unlock()
 			close(ch)
+			s.mu.Unlock()
 		}()
 
 		for {

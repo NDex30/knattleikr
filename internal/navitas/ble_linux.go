@@ -126,26 +126,21 @@ func (m *BLEManager) Subscribe(ctx context.Context) <-chan Telemetry {
 		<-ctx.Done()
 		m.mu.Lock()
 		delete(m.subs, ch)
-		m.mu.Unlock()
 		close(ch)
+		m.mu.Unlock()
 	}()
 	return ch
 }
 
 func (m *BLEManager) broadcast(snap Telemetry) {
 	m.mu.RLock()
-	targets := make([]chan Telemetry, 0, len(m.subs))
 	for ch := range m.subs {
-		targets = append(targets, ch)
-	}
-	m.mu.RUnlock()
-
-	for _, ch := range targets {
 		select {
 		case ch <- snap:
 		default:
 		}
 	}
+	m.mu.RUnlock()
 }
 
 func (m *BLEManager) setState(state ConnectionState, name, addr, errMsg, statusMsg string) {

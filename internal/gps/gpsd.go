@@ -78,8 +78,8 @@ func (p *GPSDProvider) Subscribe(ctx context.Context) <-chan Fix {
 		<-ctx.Done()
 		p.mu.Lock()
 		delete(p.subs, ch)
-		p.mu.Unlock()
 		close(ch)
+		p.mu.Unlock()
 	}()
 
 	return ch
@@ -88,18 +88,13 @@ func (p *GPSDProvider) Subscribe(ctx context.Context) <-chan Fix {
 func (p *GPSDProvider) broadcast(fix Fix) {
 	p.mu.Lock()
 	p.current = fix
-	targets := make([]chan Fix, 0, len(p.subs))
 	for ch := range p.subs {
-		targets = append(targets, ch)
-	}
-	p.mu.Unlock()
-
-	for _, ch := range targets {
 		select {
 		case ch <- fix:
 		default:
 		}
 	}
+	p.mu.Unlock()
 }
 
 func (p *GPSDProvider) markLostFix() {

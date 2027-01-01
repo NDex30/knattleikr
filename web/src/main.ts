@@ -292,7 +292,20 @@ let latestPlay: PlayState | null = null;
 let latestCart: CartTelemetry | null = null;
 let activeCourse: Course | null = null;
 let renderedHoleKey: string | null = null;
+let lastBadgeKey = "";
+let lastFmbLabelKey = "";
 let cartUI: CartDashboardUI;
+
+// WebSocket lifecycle, stale-stream watchdog, HTTP fallback, and serialized telemetry queue
+let activeWs: WebSocket | null = null;
+let wsReconnectTimer: number | null = null;
+let wsConnectStartedAt = 0;
+let lastWsMessageAt = 0;
+let lastTelemetryAt = 0;
+let fallbackPollInFlight = false;
+let lastFallbackPollAt = 0;
+let telemetryBusy = false;
+let pendingTelemetry: StreamMessage | null = null;
 
 // Prefetch polling & course search debounce state
 const prefetchTimers = new Map<string, number>();
@@ -317,7 +330,7 @@ function emptyFC(): GeoJSON.FeatureCollection {
 
 async function fetchHealth(): Promise<HealthResponse | null> {
   try {
-    const resp = await fetch("/api/v1/health");
+    const resp = await fetch("/api/v1/health", { cache: "no-store" });
     if (!resp.ok) return null;
     return (await resp.json()) as HealthResponse;
   } catch {
@@ -327,7 +340,7 @@ async function fetchHealth(): Promise<HealthResponse | null> {
 
 async function fetchActiveCourse(): Promise<Course | null> {
   try {
-    const resp = await fetch("/api/v1/courses/active");
+    const resp = await fetch("/api/v1/courses/active", { cache: "no-store" });
     if (resp.status === 204 || !resp.ok) return null;
     return (await resp.json()) as Course;
   } catch {
@@ -366,6 +379,19 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
     },
   });
 
+  const canvas = map.getCanvas();
+  canvas.addEventListener("webglcontextlost", (ev) => {
+    ev.preventDefault();
+  });
+  canvas.addEventListener("webglcontextrestored", () => {
+    map.resize();
+    if (activeCourse) renderCourseOverlays();
+    if (latestFix) updateCartMarker(latestFix);
+    if (latestPlay) renderActiveHoleOverlays(latestPlay);
+    updateCartToGreenLine();
+    map.triggerRepaint();
+  });
+
   const updateZoomReadout = () => {
     zoomReadoutEl.textContent = `Z${map.getZoom().toFixed(1)}`;
   };
@@ -373,11 +399,11 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
   map.on("zoom", updateZoomReadout);
   map.on("zoomend", () => {
     const y = getMapGreenYardage();
-    if (y) renderFMBLabels(y);
+    if (y) renderFMBLabels(y, true);
   });
   map.on("rotateend", () => {
     const y = getMapGreenYardage();
-    if (y) renderFMBLabels(y);
+    if (y) renderFMBLabels(y, true);
   });
 
   map.on("load", () => {
@@ -935,11 +961,27 @@ function clearArcLabels() {
 function clearFMBLabels() {
   for (const m of fmbLabelMarkers) m.remove();
   fmbLabelMarkers = [];
+  lastFmbLabelKey = "";
 }
 
-function renderFMBLabels(y: GreenYardage) {
-  clearFMBLabels();
+function renderFMBLabels(y: GreenYardage, force = false) {
   if (!mapLoaded) return;
+  const fmbKey = [
+    y.centerYards,
+    y.frontYards ?? "",
+    y.backYards ?? "",
+    y.hasFrontBack ? "1" : "0",
+    y.centerPoint.lat.toFixed(6),
+    y.centerPoint.lon.toFixed(6),
+    y.frontPoint ? `${y.frontPoint.lat.toFixed(6)},${y.frontPoint.lon.toFixed(6)}` : "",
+    y.backPoint ? `${y.backPoint.lat.toFixed(6)},${y.backPoint.lon.toFixed(6)}` : "",
+    Math.round(map.getZoom() * 4),
+    Math.round(map.getBearing() / 5),
+  ].join("|");
+  if (!force && fmbKey === lastFmbLabelKey) return;
+
+  clearFMBLabels();
+  lastFmbLabelKey = fmbKey;
 
   const makeBadge = (text: string, role: "front" | "center" | "back") => {
     const el = document.createElement("div");
@@ -1404,6 +1446,14 @@ function updateCartMarker(fix: GPSFix) {
 }
 
 function renderBadges(mode: string, offline: boolean) {
+  const thermalKey =
+    latestThermal?.available && latestThermal.tempC !== undefined
+      ? `${Math.round(latestThermal.tempC)}:${latestThermal.level ?? ""}`
+      : "";
+  const badgeKey = `${activeTileSource.localOnly ? "1" : "0"}|${mode}|${offline ? "1" : "0"}|${thermalKey}`;
+  if (badgeKey === lastBadgeKey) return;
+  lastBadgeKey = badgeKey;
+
   badgesEl.innerHTML = "";
   if (activeTileSource.localOnly) {
     const b = document.createElement("span");
@@ -2255,33 +2305,188 @@ coursesModal.addEventListener("click", (e) => {
   if (e.target === coursesModal) closeCoursesModal();
 });
 
-function connectStream() {
+function enqueueTelemetry(msg: StreamMessage) {
+  lastTelemetryAt = Date.now();
+  connDot.classList.add("online");
+  if (telemetryBusy) {
+    pendingTelemetry = msg;
+    return;
+  }
+  telemetryBusy = true;
+  void (async () => {
+    let next: StreamMessage | null = msg;
+    try {
+      while (next) {
+        const current = next;
+        pendingTelemetry = null;
+        try {
+          await handleTelemetry(current);
+        } catch (err) {
+          console.error("handleTelemetry failed", err);
+        }
+        next = pendingTelemetry;
+      }
+    } finally {
+      telemetryBusy = false;
+    }
+  })();
+}
+
+async function pollTelemetrySnapshot() {
+  if (fallbackPollInFlight) return;
+  fallbackPollInFlight = true;
+  lastFallbackPollAt = Date.now();
+  const ac = new AbortController();
+  const timer = window.setTimeout(() => ac.abort(), 3500);
+  try {
+    const resp = await fetch("/api/v1/telemetry", { cache: "no-store", signal: ac.signal });
+    if (!resp.ok) return;
+    const msg = (await resp.json()) as StreamMessage;
+    if (msg.type === "telemetry") {
+      enqueueTelemetry(msg);
+      if (awaitingHotspotUpdate) {
+        void pollHealth();
+      }
+    }
+  } catch {
+    // Ignore transient network errors; watchdog will retry.
+  } finally {
+    window.clearTimeout(timer);
+    fallbackPollInFlight = false;
+  }
+}
+
+function scheduleReconnect(delayMs = 1500) {
+  if (wsReconnectTimer !== null) return;
+  wsReconnectTimer = window.setTimeout(() => {
+    wsReconnectTimer = null;
+    connectStream(true);
+  }, delayMs);
+}
+
+function connectStream(forceReconnect = false) {
+  if (wsReconnectTimer !== null) {
+    window.clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+
+  if (activeWs) {
+    if (
+      !forceReconnect &&
+      (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+    const stale = activeWs;
+    activeWs = null;
+    stale.onopen = null;
+    stale.onmessage = null;
+    stale.onerror = null;
+    stale.onclose = null;
+    try {
+      stale.close();
+    } catch {
+      // Ignore close errors on dead sockets.
+    }
+  }
+
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${proto}//${window.location.host}/api/v1/stream`);
+  activeWs = ws;
+  wsConnectStartedAt = Date.now();
 
-  ws.addEventListener("open", () => {
+  ws.onopen = () => {
+    if (ws !== activeWs) return;
     connDot.classList.add("online");
     if (awaitingHotspotUpdate) {
       void pollHealth();
     }
-  });
+  };
 
-  ws.addEventListener("message", (event) => {
+  ws.onmessage = (event) => {
+    if (ws !== activeWs) return;
+    lastWsMessageAt = Date.now();
     try {
       const msg = JSON.parse(event.data) as StreamMessage;
-      if (msg.type === "telemetry") void handleTelemetry(msg);
+      if (msg.type === "telemetry") enqueueTelemetry(msg);
     } catch (err) {
       console.error("bad telemetry frame", err);
     }
-  });
+  };
 
-  ws.addEventListener("close", () => {
+  ws.onerror = () => {
+    if (ws !== activeWs) return;
+    try {
+      ws.close();
+    } catch {
+      // Ignore close errors.
+    }
+  };
+
+  ws.onclose = () => {
+    if (ws !== activeWs) return;
+    activeWs = null;
+    if (Date.now() - lastTelemetryAt > 5000) {
+      connDot.classList.remove("online");
+      gpsStatusEl.textContent = "Reconnecting…";
+      speedMphEl.textContent = "--";
+    }
+    scheduleReconnect(1500);
+  };
+}
+
+function checkStreamHealth() {
+  if (document.visibilityState === "hidden") return;
+  const now = Date.now();
+  const ws = activeWs;
+  const wsOpen = ws !== null && ws.readyState === WebSocket.OPEN;
+  const wsConnecting = ws !== null && ws.readyState === WebSocket.CONNECTING;
+  const wsLastActivity = Math.max(lastWsMessageAt, wsConnectStartedAt);
+  const wsSilentMs = wsLastActivity > 0 ? now - wsLastActivity : Infinity;
+  const wsStale = !wsOpen || wsSilentMs > 4000;
+
+  // Whenever the WebSocket is disconnected or silently stalled (common in iPadOS
+  // Safari/PWA over local Wi-Fi APs), keep the screen live via HTTP snapshots
+  // and recycle the stuck socket automatically.
+  if (wsStale) {
+    if (now - lastFallbackPollAt >= 1500) {
+      void pollTelemetrySnapshot();
+    }
+    if ((wsConnecting && now - wsConnectStartedAt > 5000) || (wsOpen && wsSilentMs > 6000)) {
+      connectStream(true);
+    } else if (!ws && wsReconnectTimer === null) {
+      connectStream(true);
+    }
+  }
+
+  const telemetrySilentMs = lastTelemetryAt > 0 ? now - lastTelemetryAt : now - wsConnectStartedAt;
+  if (telemetrySilentMs > 8000) {
     connDot.classList.remove("online");
     gpsStatusEl.textContent = "Reconnecting…";
-    speedMphEl.textContent = "--";
-    window.setTimeout(connectStream, 1500);
-  });
+  }
 }
+
+function resumeLiveUpdates() {
+  if (document.visibilityState === "hidden") return;
+  void pollTelemetrySnapshot();
+  const ws = activeWs;
+  if (!ws || ws.readyState !== WebSocket.OPEN || Date.now() - lastWsMessageAt > 3000) {
+    connectStream(true);
+  }
+  if (map) {
+    map.resize();
+    map.triggerRepaint();
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    resumeLiveUpdates();
+  }
+});
+window.addEventListener("pageshow", () => resumeLiveUpdates());
+window.addEventListener("focus", () => resumeLiveUpdates());
+window.addEventListener("online", () => resumeLiveUpdates());
 
 async function pollHealth() {
   const data = await fetchHealth();
@@ -2334,7 +2539,9 @@ async function bootstrap() {
   activeCourse = existingCourse;
 
   initMap(chosen, center);
+  void pollTelemetrySnapshot();
   connectStream();
+  window.setInterval(checkStreamHealth, 1000);
   window.setInterval(pollHealth, 5000);
 }
 
