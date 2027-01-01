@@ -73,12 +73,20 @@ interface ThermalStatus {
   level?: "ok" | "warn" | "critical";
 }
 
+interface HotspotUpdateStatus {
+  state: "idle" | "running" | "ok" | "error";
+  message?: string;
+  updatedAt?: string;
+}
+
 interface HealthResponse {
   status: string;
   version?: string;
   gpsMode: string;
   offline: boolean;
   canPowerOff?: boolean;
+  canHotspotUpdate?: boolean;
+  hotspotUpdate?: HotspotUpdateStatus;
   cachedTiles: number;
   tileSource: TileSourceInfo;
   tileSources: TileSourceInfo[];
@@ -245,9 +253,14 @@ const inputCourseQuery = document.getElementById("input-course-query") as HTMLIn
 const btnSearchOsm = document.getElementById("btn-search-osm")!;
 const osmStatusEl = document.getElementById("osm-status")!;
 const systemSectionEl = document.getElementById("system-section")!;
+const btnHotspotUpdate = document.getElementById("btn-hotspot-update") as HTMLButtonElement;
 const btnPowerOff = document.getElementById("btn-poweroff") as HTMLButtonElement;
 const powerOffStatusEl = document.getElementById("poweroff-status")!;
 const powerOffOverlayEl = document.getElementById("poweroff-overlay")!;
+const updateOverlayEl = document.getElementById("update-overlay")!;
+const updateOverlayTitleEl = document.getElementById("update-overlay-title")!;
+const updateOverlayMsgEl = document.getElementById("update-overlay-msg")!;
+const btnDismissUpdateOverlay = document.getElementById("btn-dismiss-update-overlay")!;
 
 let map: maplibregl.Map;
 let mapLoaded = false;
@@ -256,8 +269,14 @@ let simMoveEnabled = false;
 let isSimMode = false;
 let isOffline = false;
 let canPowerOff = false;
+let canHotspotUpdate = false;
 let powerOffArmed = false;
 let powerOffArmTimer: number | null = null;
+let hotspotUpdateArmed = false;
+let hotspotUpdateArmTimer: number | null = null;
+let awaitingHotspotUpdate = false;
+let hotspotUpdateStartAt = "";
+let latestHotspotStatus: HotspotUpdateStatus | null = null;
 let hasCenteredOnce = false;
 
 let availableTileSources: TileSourceInfo[] = [DEFAULT_TILE_SOURCE];
@@ -2018,12 +2037,46 @@ function resetPowerOffButton() {
   }
   btnPowerOff.disabled = false;
   btnPowerOff.classList.remove("confirming");
-  btnPowerOff.textContent = "Shut Down Raspberry Pi";
+  btnPowerOff.textContent = "Shut Down Pi";
+}
+
+function resetHotspotUpdateButton() {
+  hotspotUpdateArmed = false;
+  if (hotspotUpdateArmTimer !== null) {
+    window.clearTimeout(hotspotUpdateArmTimer);
+    hotspotUpdateArmTimer = null;
+  }
+  btnHotspotUpdate.disabled = false;
+  btnHotspotUpdate.classList.remove("confirming");
+  btnHotspotUpdate.textContent = "Update via Hotspot";
+}
+
+function syncHotspotUpdateOverlay(st: HotspotUpdateStatus | null) {
+  if (!st || !awaitingHotspotUpdate) return;
+  const isNewer = Boolean(st.updatedAt && st.updatedAt !== hotspotUpdateStartAt);
+  if (st.state === "running") {
+    updateOverlayTitleEl.textContent = "Updating via Phone Hotspot…";
+    if (st.message) updateOverlayMsgEl.textContent = st.message;
+    return;
+  }
+  if (!isNewer) return;
+
+  awaitingHotspotUpdate = false;
+  if (st.state === "ok") {
+    updateOverlayTitleEl.textContent = "Update Complete";
+    updateOverlayMsgEl.textContent = st.message || "Knattleikr is up to date.";
+    btnDismissUpdateOverlay.textContent = "Done";
+  } else if (st.state === "error") {
+    updateOverlayTitleEl.textContent = "Hotspot Update Failed";
+    updateOverlayMsgEl.textContent = st.message || "Could not complete hotspot update.";
+    btnDismissUpdateOverlay.textContent = "Close";
+  }
 }
 
 const closeCoursesModal = () => {
   coursesModal.classList.add("hidden");
   resetPowerOffButton();
+  resetHotspotUpdateButton();
   powerOffStatusEl.classList.add("hidden");
   searchAbortController?.abort();
   if (searchDebounceTimer !== null) {
@@ -2035,9 +2088,17 @@ const closeCoursesModal = () => {
 
 const openCoursesModal = () => {
   renderTileSourcePills();
-  systemSectionEl.classList.toggle("hidden", !canPowerOff);
+  systemSectionEl.classList.toggle("hidden", !(canPowerOff || canHotspotUpdate));
+  btnPowerOff.classList.toggle("hidden", !canPowerOff);
+  btnHotspotUpdate.classList.toggle("hidden", !canHotspotUpdate);
   resetPowerOffButton();
-  powerOffStatusEl.classList.add("hidden");
+  resetHotspotUpdateButton();
+  if (latestHotspotStatus && latestHotspotStatus.state !== "idle" && latestHotspotStatus.message) {
+    powerOffStatusEl.textContent = `Last update: ${latestHotspotStatus.message}`;
+    powerOffStatusEl.classList.remove("hidden");
+  } else {
+    powerOffStatusEl.classList.add("hidden");
+  }
   coursesModal.classList.remove("hidden");
   void refreshSavedCourses();
   if (!isOffline && cachedNearbyCandidates.length === 0 && inputCourseQuery.value.trim() === "") {
@@ -2045,12 +2106,58 @@ const openCoursesModal = () => {
   }
 };
 
+btnDismissUpdateOverlay.addEventListener("click", () => {
+  awaitingHotspotUpdate = false;
+  updateOverlayEl.classList.add("hidden");
+});
+
+btnHotspotUpdate.addEventListener("click", async () => {
+  if (!canHotspotUpdate) return;
+  if (!hotspotUpdateArmed) {
+    hotspotUpdateArmed = true;
+    btnHotspotUpdate.classList.add("confirming");
+    btnHotspotUpdate.textContent = "Tap Again to Update";
+    powerOffStatusEl.classList.add("hidden");
+    hotspotUpdateArmTimer = window.setTimeout(resetHotspotUpdateButton, 5000);
+    return;
+  }
+
+  if (hotspotUpdateArmTimer !== null) {
+    window.clearTimeout(hotspotUpdateArmTimer);
+    hotspotUpdateArmTimer = null;
+  }
+  btnHotspotUpdate.disabled = true;
+  btnHotspotUpdate.textContent = "Starting Update…";
+  try {
+    const resp = await fetch("/api/v1/system/hotspot-update", { method: "POST" });
+    if (!resp.ok) {
+      const errText = (await resp.text()).trim() || `HTTP ${resp.status}`;
+      resetHotspotUpdateButton();
+      powerOffStatusEl.textContent = `Update failed: ${errText}`;
+      powerOffStatusEl.classList.remove("hidden");
+      return;
+    }
+    hotspotUpdateStartAt = latestHotspotStatus?.updatedAt ?? "";
+    awaitingHotspotUpdate = true;
+    closeCoursesModal();
+    updateOverlayTitleEl.textContent = "Updating via Phone Hotspot…";
+    updateOverlayMsgEl.textContent =
+      "Knattleikr Wi-Fi will pause for ~20–30 seconds while your Pi checks GitHub for a new build. Keep your phone's Personal Hotspot open — this screen will reconnect automatically.";
+    btnDismissUpdateOverlay.textContent = "Hide";
+    updateOverlayEl.classList.remove("hidden");
+  } catch (err) {
+    resetHotspotUpdateButton();
+    powerOffStatusEl.textContent = `Update failed: ${String(err)}`;
+    powerOffStatusEl.classList.remove("hidden");
+  }
+});
+
 btnPowerOff.addEventListener("click", async () => {
   if (!canPowerOff) return;
   if (!powerOffArmed) {
     powerOffArmed = true;
     btnPowerOff.classList.add("confirming");
-    btnPowerOff.textContent = "Tap Again to Confirm Shutdown";
+    btnPowerOff.textContent = "Tap Again to Shut Down";
     powerOffStatusEl.classList.add("hidden");
     powerOffArmTimer = window.setTimeout(resetPowerOffButton, 5000);
     return;
@@ -2154,6 +2261,9 @@ function connectStream() {
 
   ws.addEventListener("open", () => {
     connDot.classList.add("online");
+    if (awaitingHotspotUpdate) {
+      void pollHealth();
+    }
   });
 
   ws.addEventListener("message", (event) => {
@@ -2178,6 +2288,9 @@ async function pollHealth() {
   if (!data) return;
   tileStatusEl.textContent = `Cached: ${data.cachedTiles}`;
   canPowerOff = Boolean(data.canPowerOff);
+  canHotspotUpdate = Boolean(data.canHotspotUpdate);
+  latestHotspotStatus = data.hotspotUpdate ?? null;
+  syncHotspotUpdateOverlay(latestHotspotStatus);
   if (data.tileSources?.length) {
     availableTileSources = data.tileSources;
   }
@@ -2214,6 +2327,8 @@ async function bootstrap() {
   if (health) {
     tileStatusEl.textContent = `Cached: ${health.cachedTiles}`;
     canPowerOff = Boolean(health.canPowerOff);
+    canHotspotUpdate = Boolean(health.canHotspotUpdate);
+    latestHotspotStatus = health.hotspotUpdate ?? null;
     if (health.version) loadedVersion = health.version;
   }
   activeCourse = existingCourse;

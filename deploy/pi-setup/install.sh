@@ -55,22 +55,25 @@ fi
 chown knattleikr:knattleikr /var/lib/knattleikr
 chown -R knattleikr:knattleikr /var/lib/knattleikr/mbtiles /var/lib/knattleikr/bin
 
-echo "==> Allowing knattleikr user to run clean host poweroff from the web UI..."
+echo "==> Allowing knattleikr user to run clean host poweroff and on-demand hotspot updates from the web UI..."
 cat >/etc/sudoers.d/knattleikr-poweroff <<'EOF'
 knattleikr ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff
+knattleikr ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block knattleikr-hotspot-update.service
 EOF
 chmod 0440 /etc/sudoers.d/knattleikr-poweroff
 visudo -cf /etc/sudoers.d/knattleikr-poweroff
 
-echo "==> Installing kiosk launcher and OTA updater helper into /usr/local/bin/..."
+echo "==> Installing kiosk launcher and OTA updater helpers into /usr/local/bin/..."
 install -m 0755 "$SCRIPT_DIR/kiosk-launch.sh" /usr/local/bin/knattleikr-kiosk-launch
 install -m 0755 "$SCRIPT_DIR/update.sh" /usr/local/bin/knattleikr-update
+install -m 0755 "$SCRIPT_DIR/hotspot-update.sh" /usr/local/bin/knattleikr-hotspot-update
 
 echo "==> Installing systemd service and updater timer units..."
 install -m 0644 "$REPO_ROOT/deploy/systemd/knattleikr-server.service" /etc/systemd/system/
 install -m 0644 "$REPO_ROOT/deploy/systemd/knattleikr-powerd.service" /etc/systemd/system/
 install -m 0644 "$REPO_ROOT/deploy/systemd/knattleikr-updater.service" /etc/systemd/system/
 install -m 0644 "$REPO_ROOT/deploy/systemd/knattleikr-updater.timer" /etc/systemd/system/
+install -m 0644 "$REPO_ROOT/deploy/systemd/knattleikr-hotspot-update.service" /etc/systemd/system/
 
 echo "==> Configuring gpsd for automatic USB GNSS detection..."
 cat >/etc/default/gpsd <<'EOF'

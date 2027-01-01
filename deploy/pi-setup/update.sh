@@ -24,7 +24,8 @@ log() {
 }
 
 # Optional home-Wi-Fi-only guard so the Pi never restarts mid-round on a hotspot.
-if [[ -n "$ALLOWED_SSID" ]]; then
+# Manual on-demand runs (e.g. knattleikr-hotspot-update) set KNATTLEIKR_FORCE_UPDATE=1 to bypass.
+if [[ -n "$ALLOWED_SSID" && "${KNATTLEIKR_FORCE_UPDATE:-0}" != "1" ]]; then
   CURRENT_SSID=""
   if command -v iwgetid >/dev/null 2>&1; then
     CURRENT_SSID="$(iwgetid -r 2>/dev/null || true)"

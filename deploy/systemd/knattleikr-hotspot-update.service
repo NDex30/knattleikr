@@ -1,0 +1,8 @@
+[Unit]
+Description=Knattleikr On-Demand Hotspot OTA Update
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/knattleikr-hotspot-update
+TimeoutStartSec=120

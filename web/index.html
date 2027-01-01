@@ -259,10 +259,29 @@
           </section>
 
           <section class="modal-section system-section hidden" id="system-section">
-            <div class="section-label">RASPBERRY PI POWER</div>
-            <button class="poweroff-btn" id="btn-poweroff" type="button">Shut Down Raspberry Pi</button>
+            <div class="section-label">RASPBERRY PI SYSTEM</div>
+            <div class="system-actions">
+              <button class="hotspot-update-btn hidden" id="btn-hotspot-update" type="button">
+                Update via Hotspot
+              </button>
+              <button class="poweroff-btn hidden" id="btn-poweroff" type="button">Shut Down Pi</button>
+            </div>
             <div class="modal-status hidden" id="poweroff-status"></div>
           </section>
+        </div>
+      </div>
+
+      <!-- Full-screen hotspot update overlay -->
+      <div class="poweroff-overlay hidden" id="update-overlay" role="status" aria-live="polite">
+        <div class="poweroff-card update-card">
+          <h2 id="update-overlay-title">Updating via Phone Hotspot…</h2>
+          <p id="update-overlay-msg">
+            Knattleikr Wi-Fi will pause for ~20–30 seconds while your Pi checks GitHub for a new build. Keep your
+            phone's Personal Hotspot open — this screen will reconnect automatically.
+          </p>
+          <button class="secondary-cta update-dismiss-btn" id="btn-dismiss-update-overlay" type="button">
+            Hide
+          </button>
         </div>
       </div>
 

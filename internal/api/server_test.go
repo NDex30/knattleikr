@@ -337,3 +337,53 @@ func TestPowerOffRejectedInSimModeAndEnforcesPermissionCheck(t *testing.T) {
 		t.Fatal("expected powerOffFn to be invoked after 202 Accepted")
 	}
 }
+
+func TestHotspotUpdateRejectedInSimModeAndEnforcesPermissionCheck(t *testing.T) {
+	dir := t.TempDir()
+	tileProxy, err := tiles.NewProxy(filepath.Join(dir, "tiles.db"), tiles.DefaultSources(), true)
+	if err != nil {
+		t.Fatalf("NewProxy: %v", err)
+	}
+	defer tileProxy.Close()
+
+	sim := gps.NewSimProvider(30.2896, -97.7756)
+	apiSrv := NewServer(sim, tileProxy, nil, nil, golf.NewSession(), "esri", nil, nil)
+	ts := httptest.NewServer(apiSrv)
+	defer ts.Close()
+
+	resp, err := http.Post(ts.URL+"/api/v1/system/hotspot-update", "application/json", nil)
+	if err != nil {
+		t.Fatalf("hotspot-update POST (sim): %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 in sim mode, got %d", resp.StatusCode)
+	}
+
+	apiSrv.canHotspotUpdateFn = func() bool { return true }
+	apiSrv.hotspotUpdateCheckFn = func() error { return context.DeadlineExceeded }
+	started := false
+	apiSrv.hotspotUpdateStartFn = func() error {
+		started = true
+		return nil
+	}
+
+	respFail, err := http.Post(ts.URL+"/api/v1/system/hotspot-update", "application/json", nil)
+	if err != nil {
+		t.Fatalf("hotspot-update POST (unpermitted): %v", err)
+	}
+	respFail.Body.Close()
+	if respFail.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when sudoers check fails, got %d", respFail.StatusCode)
+	}
+
+	apiSrv.hotspotUpdateCheckFn = func() error { return nil }
+	respOK, err := http.Post(ts.URL+"/api/v1/system/hotspot-update", "application/json", nil)
+	if err != nil {
+		t.Fatalf("hotspot-update POST (ok): %v", err)
+	}
+	respOK.Body.Close()
+	if respOK.StatusCode != http.StatusAccepted || !started {
+		t.Fatalf("expected 202 Accepted and start invoked, got %d started=%v", respOK.StatusCode, started)
+	}
+}
