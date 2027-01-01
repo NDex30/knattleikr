@@ -93,6 +93,98 @@ func TestSessionAutoAdvanceHysteresis(t *testing.T) {
 	}
 }
 
+func TestSessionAutoDetectNonSequentialAndGreenProtection(t *testing.T) {
+	origin := Point{Lat: 30.2900, Lon: -97.7750}
+	// Hole 1 green is only 36m from Hole 2 tee (common tight golf course layout).
+	hole1Tee := origin
+	hole1Green := fromLocalMeters(origin, vec2{x: 0, y: 320})
+	hole2Tee := fromLocalMeters(origin, vec2{x: 36, y: 320})
+	hole2Green := fromLocalMeters(origin, vec2{x: 36, y: 20})
+	// Hole 10 sits across the course (shotgun start / back-9 start).
+	hole10Tee := fromLocalMeters(origin, vec2{x: 400, y: 100})
+	hole10Green := fromLocalMeters(origin, vec2{x: 400, y: 450})
+
+	course := Course{
+		ID:   "test:smart",
+		Name: "Smart Course",
+		Holes: []Hole{
+			{Number: 1, Par: 4, Tee: hole1Tee, Green: Green{Center: hole1Green}},
+			{Number: 2, Par: 4, Tee: hole2Tee, Green: Green{Center: hole2Green}},
+			{Number: 10, Par: 4, Tee: hole10Tee, Green: Green{Center: hole10Green}},
+		},
+	}
+
+	sess := NewSession()
+	sess.SetCourse(course, hole1Tee)
+
+	// Putting on Hole 1 green (10m toward Hole 2 tee, so 26m from Hole 2 tee) must NOT flip early.
+	puttingPos := fromLocalMeters(hole1Green, vec2{x: 10, y: 0})
+	for i := 0; i < 6; i++ {
+		if st := sess.Evaluate(puttingPos); st.HoleNumber != 1 {
+			t.Fatalf("putting on Hole 1 green prematurely flipped to hole %d", st.HoleNumber)
+		}
+	}
+
+	// Driving to Hole 10 tee (non-sequential jump) detects Hole 10 after 4 ticks.
+	near10Tee := fromLocalMeters(hole10Tee, vec2{x: 18, y: 0}) // forward tee ~18m off OSM point
+	for i := 0; i < 3; i++ {
+		if st := sess.Evaluate(near10Tee); st.HoleNumber != 1 {
+			t.Fatalf("tick %d: prematurely switched to hole %d", i+1, st.HoleNumber)
+		}
+	}
+	if st := sess.Evaluate(near10Tee); st.HoleNumber != 10 {
+		t.Fatalf("expected non-sequential auto-detect to Hole 10 on tick 4, got %d", st.HoleNumber)
+	}
+}
+
+func TestSessionAutoDetectInitialMidRoundLockAndManualResume(t *testing.T) {
+	origin := Point{Lat: 30.2900, Lon: -97.7750}
+	h1Tee := origin
+	h1Green := fromLocalMeters(origin, vec2{x: 0, y: 300})
+	h2Tee := fromLocalMeters(origin, vec2{x: 200, y: 0})
+	h2Green := fromLocalMeters(origin, vec2{x: 200, y: 300})
+	h3Tee := fromLocalMeters(origin, vec2{x: 400, y: 0})
+	h3Green := fromLocalMeters(origin, vec2{x: 400, y: 300})
+
+	course := Course{
+		ID:   "test:midround",
+		Name: "Mid Round Course",
+		Holes: []Hole{
+			{Number: 1, Par: 4, Tee: h1Tee, Green: Green{Center: h1Green}},
+			{Number: 2, Par: 4, Tee: h2Tee, Green: Green{Center: h2Green}},
+			{Number: 3, Par: 4, Tee: h3Tee, Green: Green{Center: h3Green}},
+		},
+	}
+
+	// Boot without GPS, then get first GPS lock in the middle of Hole 2 fairway -> snaps immediately to Hole 2.
+	sess := NewSession()
+	sess.SetCourse(course, Point{})
+	h2MidFairway := fromLocalMeters(origin, vec2{x: 200, y: 150})
+	if st := sess.Evaluate(h2MidFairway); st.HoleNumber != 2 {
+		t.Fatalf("expected initial GPS lock mid-fairway to snap to Hole 2, got %d", st.HoleNumber)
+	}
+
+	// User manually peeks at Hole 1 while standing near Hole 2 tee -> must hold Hole 1 (not yank back immediately).
+	sess.Evaluate(h2Tee)
+	if _, ok := sess.SelectHole(1); !ok {
+		t.Fatal("SelectHole(1) failed")
+	}
+	for i := 0; i < 6; i++ {
+		if st := sess.Evaluate(h2Tee); st.HoleNumber != 1 {
+			t.Fatalf("manual hold should prevent immediate yank back to Hole 2, got %d", st.HoleNumber)
+		}
+	}
+
+	// Once cart drives >50m to Hole 3 tee, manual hold clears and auto-detection picks up Hole 3!
+	var st *PlayState
+	for i := 0; i < 4; i++ {
+		st = sess.Evaluate(h3Tee)
+	}
+	if st.HoleNumber != 3 {
+		t.Fatalf("expected auto-detection to resume and select Hole 3 after driving >50m, got %d", st.HoleNumber)
+	}
+}
+
 func TestSessionNoGPSFallbackUsesTeeYardage(t *testing.T) {
 	origin := Point{Lat: 30.2900, Lon: -97.7750}
 	hole1Tee := origin

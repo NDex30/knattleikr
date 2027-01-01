@@ -176,16 +176,16 @@ func (m *BLEManager) setState(state ConnectionState, name, addr, errMsg, statusM
 
 func (m *BLEManager) runLoop(ctx context.Context) {
 	backoff := 2 * time.Second
-	for {
+	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
 			return
 		}
-		err := m.runSession(ctx)
+		err := m.runSession(ctx, attempt)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			m.logger.Warn("navitas BLE session ended", "err", err)
+			m.logger.Warn("navitas BLE session ended", "attempt", attempt+1, "err", err)
 			m.setState(StateError, "", "", err.Error(), "Reconnecting to Navitas…")
 		}
 		select {
@@ -196,7 +196,7 @@ func (m *BLEManager) runLoop(ctx context.Context) {
 	}
 }
 
-func (m *BLEManager) runSession(ctx context.Context) error {
+func (m *BLEManager) runSession(ctx context.Context, attempt int) error {
 	conn, err := dbus.ConnectSystemBus()
 	if err != nil {
 		return fmt.Errorf("connect system dbus: %w", err)
@@ -207,16 +207,42 @@ func (m *BLEManager) runSession(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	ensureAdapterPowered(ctx, conn, adapterPath)
 
+	// On retry attempts, clear any stale cached BlueZ device entry so discovery waits for a fresh advertisement.
+	if attempt > 0 {
+		if objs, err := getManagedObjects(conn); err == nil {
+			if cachedPath, _, _, ok := m.matchDevice(objs); ok {
+				removeDevice(conn, adapterPath, cachedPath)
+			}
+		}
+	}
+
+	m.logger.Info("scanning for Navitas BLE controller", "attempt", attempt+1, "targetAddr", m.targetAddr)
 	m.setState(StateScanning, "", "", "", "Scanning for Navitas controller…")
-	devPath, devName, devAddr, err := m.discoverDevice(ctx, conn, adapterPath, 10*time.Second)
+	devPath, devName, devAddr, err := m.discoverDevice(ctx, conn, adapterPath, 15*time.Second)
 	if err != nil {
 		return err
 	}
 
+	// Give BlueZ + CYW43455 firmware a brief settle window after StopDiscovery before initiating LE Connect.
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	if devName == "" {
+		devName = devAddr
+	}
+	m.logger.Info("connecting to Navitas BLE device", "device", devName, "addr", devAddr)
 	m.setState(StateConnecting, devName, devAddr, "", fmt.Sprintf("Connecting to %s…", devName))
 	devObj := conn.Object(bluezDest, devPath)
-	if call := devObj.CallWithContext(ctx, bluezDeviceIface+".Connect", 0); call.Err != nil {
+	connectCtx, connectCancel := context.WithTimeout(ctx, 12*time.Second)
+	call := devObj.CallWithContext(connectCtx, bluezDeviceIface+".Connect", 0)
+	connectCancel()
+	if call.Err != nil {
+		removeDevice(conn, adapterPath, devPath)
 		return fmt.Errorf("BLE connect %s: %w", devAddr, call.Err)
 	}
 	defer func() {
@@ -227,7 +253,8 @@ func (m *BLEManager) runSession(ctx context.Context) error {
 		m.logger.Info("disconnected from Navitas BLE", "device", devName, "addr", devAddr)
 	}()
 
-	if err := waitServicesResolved(ctx, conn, devPath, 10*time.Second); err != nil {
+	if err := waitServicesResolved(ctx, conn, devPath, 12*time.Second); err != nil {
+		removeDevice(conn, adapterPath, devPath)
 		return err
 	}
 
@@ -390,6 +417,23 @@ func findAdapter(conn *dbus.Conn) (dbus.ObjectPath, error) {
 	return "", errors.New("no Bluetooth adapter found (hci0)")
 }
 
+func ensureAdapterPowered(ctx context.Context, conn *dbus.Conn, adapterPath dbus.ObjectPath) {
+	adapter := conn.Object(bluezDest, adapterPath)
+	var v dbus.Variant
+	if err := adapter.CallWithContext(ctx, dbusPropertiesIface+".Get", 0, bluezAdapterIface, "Powered").Store(&v); err == nil {
+		if powered, ok := v.Value().(bool); ok && powered {
+			return
+		}
+	}
+	_ = adapter.CallWithContext(ctx, dbusPropertiesIface+".Set", 0, bluezAdapterIface, "Powered", dbus.MakeVariant(true)).Err
+}
+
+func removeDevice(conn *dbus.Conn, adapterPath, devPath dbus.ObjectPath) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = conn.Object(bluezDest, adapterPath).CallWithContext(ctx, bluezAdapterIface+".RemoveDevice", 0, devPath).Err
+}
+
 func (m *BLEManager) matchDevice(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant) (dbus.ObjectPath, string, string, bool) {
 	for path, ifaces := range objs {
 		props, ok := ifaces[bluezDeviceIface]
@@ -401,14 +445,33 @@ func (m *BLEManager) matchDevice(objs map[dbus.ObjectPath]map[string]map[string]
 		if name == "" {
 			name = variantString(props["Alias"])
 		}
-		if m.targetAddr != "" && addr == m.targetAddr {
+		if m.targetAddr != "" {
+			if addr == m.targetAddr {
+				return path, name, addr, true
+			}
+			continue
+		}
+		if strings.HasPrefix(strings.ToUpper(name), strings.ToUpper(m.namePrefix)) {
 			return path, name, addr, true
 		}
-		if m.targetAddr == "" && strings.HasPrefix(strings.ToUpper(name), strings.ToUpper(m.namePrefix)) {
+		if variantStringSliceContainsFold(props["UUIDs"], ServiceUUID) {
 			return path, name, addr, true
 		}
 	}
 	return "", "", "", false
+}
+
+func variantStringSliceContainsFold(v dbus.Variant, want string) bool {
+	list, ok := v.Value().([]string)
+	if !ok {
+		return false
+	}
+	for _, item := range list {
+		if strings.EqualFold(item, want) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *BLEManager) discoverDevice(ctx context.Context, conn *dbus.Conn, adapterPath dbus.ObjectPath, timeout time.Duration) (dbus.ObjectPath, string, string, error) {

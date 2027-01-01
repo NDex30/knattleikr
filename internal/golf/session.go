@@ -2,17 +2,32 @@ package golf
 
 import "sync"
 
+const (
+	// Auto-hole detection tuning constants (meters).
+	autoDetectTeeRadiusM       = 45.0  // catches forward/mid/back tees around OSM tee point
+	autoDetectMinCurrGreenM    = 30.0  // never switch while putting on or chipping right around current green
+	autoDetectGreenMarginM     = 12.0  // candidate tee must be meaningfully closer than current green
+	autoDetectCurrTeeMarginM   = 8.0   // candidate tee must be meaningfully closer than current tee
+	autoDetectNextHoleBonusM   = 15.0  // prefer routeIdx+1 when adjacent tees are nearby
+	autoDetectInitialMaxDistM  = 250.0 // initial mid-round lock on first GPS fix after boot
+	autoDetectManualHoldClearM = 50.0  // resume auto-detection once cart drives >50m from manual pick
+	autoDetectConfirmTicks     = 4
+)
+
 // Session tracks the active course, active layout routing, active hole, and live yardage state.
 type Session struct {
-	mu           sync.RWMutex
-	course       *Course
-	layoutID     string
-	layoutName   string
-	route        []int // ordered indices into course.Holes
-	routeIdx     int   // 0-based index into route
-	manualLocked bool
-	candidateIdx int
-	candidateCnt int
+	mu               sync.RWMutex
+	course           *Course
+	layoutID         string
+	layoutName       string
+	route            []int // ordered indices into course.Holes
+	routeIdx         int   // 0-based index into route
+	needsInitialLock bool
+	lastPos          Point
+	manualHold       bool
+	manualHoldOrigin Point
+	candidateIdx     int
+	candidateCnt     int
 }
 
 func NewSession() *Session {
@@ -27,7 +42,8 @@ func (s *Session) SetCourse(c Course, pos Point) *Hole {
 
 	copied := EnsureLayouts(c)
 	s.course = &copied
-	s.manualLocked = false
+	s.manualHold = false
+	s.manualHoldOrigin = Point{}
 	s.candidateIdx = -1
 	s.candidateCnt = 0
 
@@ -36,6 +52,7 @@ func (s *Session) SetCourse(c Course, pos Point) *Hole {
 		s.layoutName = ""
 		s.route = nil
 		s.routeIdx = 0
+		s.needsInitialLock = false
 		return nil
 	}
 
@@ -47,9 +64,13 @@ func (s *Session) SetCourse(c Course, pos Point) *Hole {
 
 	s.routeIdx = 0
 	if pos.Lat != 0 || pos.Lon != 0 {
-		if idx := nearestRouteIndex(copied.Holes, s.route, pos); idx >= 0 {
+		s.lastPos = pos
+		s.needsInitialLock = false
+		if idx, dist := nearestRouteIndexWithDist(copied.Holes, s.route, pos); idx >= 0 && dist <= autoDetectInitialMaxDistM {
 			s.routeIdx = idx
 		}
+	} else {
+		s.needsInitialLock = true
 	}
 	h := copied.Holes[s.route[s.routeIdx]]
 	return &h
@@ -63,7 +84,11 @@ func (s *Session) ClearCourse() {
 	s.layoutName = ""
 	s.route = nil
 	s.routeIdx = 0
-	s.manualLocked = false
+	s.needsInitialLock = false
+	s.manualHold = false
+	s.manualHoldOrigin = Point{}
+	s.candidateIdx = -1
+	s.candidateCnt = 0
 }
 
 // UpdateCourse replaces the active course geometry in-place while preserving layout & current hole.
@@ -120,7 +145,9 @@ func (s *Session) SelectLayout(layoutID string) (*Hole, bool) {
 				return nil, false
 			}
 			s.routeIdx = 0
-			s.manualLocked = false
+			s.needsInitialLock = false
+			s.manualHold = false
+			s.manualHoldOrigin = Point{}
 			s.candidateIdx = -1
 			s.candidateCnt = 0
 			h := s.course.Holes[s.route[0]]
@@ -131,6 +158,7 @@ func (s *Session) SelectLayout(layoutID string) (*Hole, bool) {
 }
 
 // SelectHole switches to the requested 1-based play-order hole number in the active layout.
+// Manual selection pauses auto-hole detection until the cart drives away from the current spot.
 func (s *Session) SelectHole(playHoleNum int) (*Hole, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -143,7 +171,9 @@ func (s *Session) SelectHole(playHoleNum int) (*Hole, bool) {
 		for idx, hIdx := range s.route {
 			if s.course.Holes[hIdx].Number == playHoleNum {
 				s.routeIdx = idx
-				s.manualLocked = true
+				s.needsInitialLock = false
+				s.manualHold = true
+				s.manualHoldOrigin = s.lastPos
 				s.candidateIdx = -1
 				s.candidateCnt = 0
 				h := s.course.Holes[hIdx]
@@ -157,7 +187,9 @@ func (s *Session) SelectHole(playHoleNum int) (*Hole, bool) {
 		return nil, false
 	}
 	s.routeIdx = playHoleNum - 1
-	s.manualLocked = true
+	s.needsInitialLock = false
+	s.manualHold = true
+	s.manualHoldOrigin = s.lastPos
 	s.candidateIdx = -1
 	s.candidateCnt = 0
 	h := s.course.Holes[s.route[s.routeIdx]]
@@ -175,8 +207,9 @@ func (s *Session) ActiveCourse() *Course {
 	return &copied
 }
 
-// Evaluate computes the current PlayState for a GPS fix and handles gentle hole auto-advance
-// along the active layout's hole sequence. When pos is zero (no GPS lock), auto-advance is
+// Evaluate computes the current PlayState for a GPS fix and handles smart hole auto-detection
+// across the active layout's routing (sequential advance, non-sequential/shotgun starts, and
+// initial mid-round lock on first GPS fix). When pos is zero (no GPS lock), auto-detection is
 // skipped and yardages fall back cleanly to the active hole's tee box.
 func (s *Session) Evaluate(pos Point) *PlayState {
 	s.mu.Lock()
@@ -187,26 +220,43 @@ func (s *Session) Evaluate(pos Point) *PlayState {
 	}
 
 	hasPos := pos.Lat != 0 || pos.Lon != 0
-	if hasPos && !s.manualLocked && s.routeIdx+1 < len(s.route) {
-		curr := s.course.Holes[s.route[s.routeIdx]]
-		next := s.course.Holes[s.route[s.routeIdx+1]]
-		distToNextTee := DistanceMeters(pos, next.Tee)
-		distToCurrGreen := DistanceMeters(pos, curr.Green.Center)
-		if distToNextTee < 28 && distToCurrGreen > 35 {
-			if s.candidateIdx == s.routeIdx+1 {
-				s.candidateCnt++
-			} else {
-				s.candidateIdx = s.routeIdx + 1
-				s.candidateCnt = 1
+	if hasPos {
+		s.lastPos = pos
+
+		if s.manualHold {
+			if s.manualHoldOrigin.Lat == 0 && s.manualHoldOrigin.Lon == 0 {
+				s.manualHoldOrigin = pos
+			} else if DistanceMeters(pos, s.manualHoldOrigin) > autoDetectManualHoldClearM {
+				s.manualHold = false
+				s.manualHoldOrigin = Point{}
 			}
-			if s.candidateCnt >= 4 {
-				s.routeIdx = s.routeIdx + 1
+		}
+
+		if !s.manualHold && s.needsInitialLock {
+			s.needsInitialLock = false
+			if idx, dist := nearestRouteIndexWithDist(s.course.Holes, s.route, pos); idx >= 0 && dist <= autoDetectInitialMaxDistM {
+				s.routeIdx = idx
 				s.candidateIdx = -1
 				s.candidateCnt = 0
 			}
-		} else {
-			s.candidateIdx = -1
-			s.candidateCnt = 0
+		} else if !s.manualHold {
+			bestCand := s.detectTeeCandidateLocked(pos)
+			if bestCand >= 0 {
+				if s.candidateIdx == bestCand {
+					s.candidateCnt++
+				} else {
+					s.candidateIdx = bestCand
+					s.candidateCnt = 1
+				}
+				if s.candidateCnt >= autoDetectConfirmTicks {
+					s.routeIdx = bestCand
+					s.candidateIdx = -1
+					s.candidateCnt = 0
+				}
+			} else {
+				s.candidateIdx = -1
+				s.candidateCnt = 0
+			}
 		}
 	}
 
@@ -235,6 +285,43 @@ func (s *Session) Evaluate(pos Point) *PlayState {
 		TeeToGreenBearing: bearing,
 		Yardage:           yardage,
 	}
+}
+
+func (s *Session) detectTeeCandidateLocked(pos Point) int {
+	curr := s.course.Holes[s.route[s.routeIdx]]
+	distToCurrGreen := DistanceMeters(pos, curr.Green.Center)
+	if distToCurrGreen <= autoDetectMinCurrGreenM {
+		return -1
+	}
+	distToCurrTee := DistanceMeters(pos, curr.Tee)
+
+	bestIdx := -1
+	bestScore := 1e12
+	for rIdx, hIdx := range s.route {
+		if rIdx == s.routeIdx {
+			continue
+		}
+		cand := s.course.Holes[hIdx]
+		dTee := DistanceMeters(pos, cand.Tee)
+		if dTee >= autoDetectTeeRadiusM {
+			continue
+		}
+		if dTee+autoDetectGreenMarginM >= distToCurrGreen {
+			continue
+		}
+		if dTee+autoDetectCurrTeeMarginM >= distToCurrTee {
+			continue
+		}
+		score := dTee
+		if rIdx == s.routeIdx+1 {
+			score -= autoDetectNextHoleBonusM
+		}
+		if score < bestScore {
+			bestScore = score
+			bestIdx = rIdx
+		}
+	}
+	return bestIdx
 }
 
 func (s *Session) applyDefaultRouteLocked() {
@@ -266,7 +353,7 @@ func (s *Session) applyLayoutLocked(l Layout) {
 	s.route = route
 }
 
-func nearestRouteIndex(holes []Hole, route []int, pos Point) int {
+func nearestRouteIndexWithDist(holes []Hole, route []int, pos Point) (int, float64) {
 	bestIdx := -1
 	bestDist := 1e12
 	for rIdx, hIdx := range route {
@@ -275,10 +362,18 @@ func nearestRouteIndex(holes []Hole, route []int, pos Point) int {
 		if dg := DistanceMeters(pos, h.Green.Center); dg < d {
 			d = dg
 		}
+		// Also check midpoint between tee and green so booting mid-fairway locks accurately.
+		mid := Point{
+			Lat: (h.Tee.Lat + h.Green.Center.Lat) / 2,
+			Lon: (h.Tee.Lon + h.Green.Center.Lon) / 2,
+		}
+		if dm := DistanceMeters(pos, mid); dm < d {
+			d = dm
+		}
 		if d < bestDist {
 			bestDist = d
 			bestIdx = rIdx
 		}
 	}
-	return bestIdx
+	return bestIdx, bestDist
 }

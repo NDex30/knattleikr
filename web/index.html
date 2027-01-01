@@ -8,7 +8,7 @@
     />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="Knattleikr" />
     <meta name="theme-color" content="#0b1116" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -29,50 +29,51 @@
           </div>
           <div class="badges" id="mode-badges"></div>
         </div>
-
-        <div class="hud-top-right">
-          <div class="hole-bar hidden" id="hole-bar">
-            <button class="hole-nav-btn" id="btn-hole-prev" type="button" aria-label="Previous hole">◀</button>
-            <button class="hole-pill-btn" id="btn-hole-picker" type="button" title="Choose hole">
-              <span class="hole-num" id="hole-num-label">HOLE 1</span>
-              <span class="hole-par" id="hole-par-label">PAR 4</span>
-            </button>
-            <button class="hole-nav-btn" id="btn-hole-next" type="button" aria-label="Next hole">▶</button>
-          </div>
-          <button class="pill action-pill" id="btn-courses" type="button">COURSES</button>
-          <button
-            class="pill action-pill cart-switch-btn"
-            id="btn-cart-mode"
-            type="button"
-            title="Cart Dashboard"
-            aria-label="Cart Dashboard"
-          >
-            <svg
-              class="cart-icon"
-              viewBox="0 0 28 22"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <!-- Canopy roof + front/rear roof struts -->
-              <path d="M5 3h14" />
-              <path d="M7 3v9" />
-              <path d="M17.5 3l2 9" />
-              <!-- Seat backrest + cart body -->
-              <path d="M11 8.5v3.5" />
-              <path d="M3 12h18.5a2 2 0 0 1 2 2v2a1 1 0 0 1-1 1H20" />
-              <path d="M15 17h-5" />
-              <path d="M5 17H4a1 1 0 0 1-1-1v-4" />
-              <!-- Wheels -->
-              <circle cx="7.5" cy="17.5" r="2.5" />
-              <circle cx="17.5" cy="17.5" r="2.5" />
-            </svg>
-          </button>
-        </div>
       </header>
+
+      <!-- Bottom-center interactive dock (keeps all tappable controls away from iPadOS top bars) -->
+      <div class="hud-bottom-dock" aria-label="Hole, course, and cart controls">
+        <div class="hole-bar hidden" id="hole-bar">
+          <button class="hole-nav-btn" id="btn-hole-prev" type="button" aria-label="Previous hole">◀</button>
+          <button class="hole-pill-btn" id="btn-hole-picker" type="button" title="Choose hole">
+            <span class="hole-num" id="hole-num-label">HOLE 1</span>
+            <span class="hole-par" id="hole-par-label">PAR 4</span>
+          </button>
+          <button class="hole-nav-btn" id="btn-hole-next" type="button" aria-label="Next hole">▶</button>
+        </div>
+        <button class="pill action-pill" id="btn-courses" type="button">COURSES</button>
+        <button
+          class="pill action-pill cart-switch-btn"
+          id="btn-cart-mode"
+          type="button"
+          title="Cart Dashboard"
+          aria-label="Cart Dashboard"
+        >
+          <svg
+            class="cart-icon"
+            viewBox="0 0 28 22"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <!-- Canopy roof + front/rear roof struts -->
+            <path d="M5 3h14" />
+            <path d="M7 3v9" />
+            <path d="M17.5 3l2 9" />
+            <!-- Seat backrest + cart body -->
+            <path d="M11 8.5v3.5" />
+            <path d="M3 12h18.5a2 2 0 0 1 2 2v2a1 1 0 0 1-1 1H20" />
+            <path d="M15 17h-5" />
+            <path d="M5 17H4a1 1 0 0 1-1-1v-4" />
+            <!-- Wheels -->
+            <circle cx="7.5" cy="17.5" r="2.5" />
+            <circle cx="17.5" cy="17.5" r="2.5" />
+          </svg>
+        </button>
+      </div>
 
       <!-- Floating Pin Override Edit Toolbar -->
       <div class="edit-bar hidden" id="edit-bar" role="region" aria-label="Pin override editor">
@@ -162,13 +163,9 @@
       <!-- Full-Screen Navitas Cart Telemetry Dashboard (connects BLE only while open) -->
       <section class="cart-screen hidden" id="cart-screen" aria-label="Cart Dashboard">
         <header class="cart-top">
-          <button class="pill action-pill cart-back-btn" id="btn-golf-mode" type="button">◀ GOLF</button>
-          <div class="cart-top-right">
-            <div class="pill status-pill" id="cart-ble-pill">
-              <span class="dot" id="cart-ble-dot" aria-hidden="true"></span>
-              <span id="cart-ble-status">Disconnected</span>
-            </div>
-            <button class="pill action-pill hidden" id="btn-cart-reconnect" type="button">RETRY</button>
+          <div class="pill status-pill" id="cart-ble-pill">
+            <span class="dot" id="cart-ble-dot" aria-hidden="true"></span>
+            <span id="cart-ble-status">Disconnected</span>
           </div>
         </header>
 
@@ -194,9 +191,17 @@
         </main>
 
         <footer class="cart-bottom">
-          <div class="cart-metric" id="cart-odometer">-- Miles</div>
-          <div class="cart-status-pill" id="cart-status-pill">Connecting to Navitas…</div>
-          <div class="cart-metric" id="cart-hours">-- H</div>
+          <div class="cart-bottom-left">
+            <button class="pill action-pill cart-back-btn" id="btn-golf-mode" type="button">◀ GOLF</button>
+            <div class="cart-metric" id="cart-odometer">-- Miles</div>
+          </div>
+          <div class="cart-bottom-center">
+            <div class="cart-status-pill" id="cart-status-pill">Connecting to Navitas…</div>
+            <button class="pill action-pill hidden" id="btn-cart-reconnect" type="button">RETRY</button>
+          </div>
+          <div class="cart-bottom-right">
+            <div class="cart-metric" id="cart-hours">-- H</div>
+          </div>
         </footer>
       </section>
 
@@ -252,6 +257,20 @@
             <div class="modal-status hidden" id="osm-status"></div>
             <div class="course-list" id="nearby-courses-list"></div>
           </section>
+
+          <section class="modal-section system-section hidden" id="system-section">
+            <div class="section-label">RASPBERRY PI POWER</div>
+            <button class="poweroff-btn" id="btn-poweroff" type="button">Shut Down Raspberry Pi</button>
+            <div class="modal-status hidden" id="poweroff-status"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- Full-screen shutdown confirmation overlay -->
+      <div class="poweroff-overlay hidden" id="poweroff-overlay" role="alertdialog" aria-live="assertive">
+        <div class="poweroff-card">
+          <h2>Shutting Down Raspberry Pi…</h2>
+          <p>Safe to unplug power once the green LED stops blinking (~15 seconds).</p>
         </div>
       </div>
     </div>

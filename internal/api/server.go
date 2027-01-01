@@ -34,9 +34,13 @@ type Server struct {
 	cart          navitas.Manager
 	defaultSource tiles.Source
 	version       string
-	webFS         fs.FS
-	logger        *slog.Logger
-	handler       http.Handler
+	webFS           fs.FS
+	logger          *slog.Logger
+	handler         http.Handler
+	canPowerOffFn   func() bool
+	powerOffCheckFn func() error
+	powerOffFn      func() error
+	powerOffDelay   time.Duration
 
 	notifyMu sync.Mutex
 	notifyCh chan struct{} // closed and replaced whenever session state changes
@@ -66,6 +70,7 @@ type HealthResponse struct {
 	Version     string               `json:"version,omitempty"`
 	GPSMode     string               `json:"gpsMode"`
 	Offline     bool                 `json:"offline"`
+	CanPowerOff bool                 `json:"canPowerOff"`
 	CachedTiles int64                `json:"cachedTiles"`
 	TileSource  TileSourceInfo       `json:"tileSource"`
 	TileSources []TileSourceInfo     `json:"tileSources"`
@@ -140,14 +145,19 @@ func NewServer(
 		courses:       courseStore,
 		osm:           osmClient,
 		session:       session,
-		defaultSource: src,
-		webFS:         webFS,
-		logger:        logger,
-		notifyCh:      make(chan struct{}),
+		defaultSource:   src,
+		webFS:           webFS,
+		logger:          logger,
+		canPowerOffFn:   func() bool { return sim == nil && system.CanPowerOff() },
+		powerOffCheckFn: system.CheckPowerOffPermission,
+		powerOffFn:      system.PowerOff,
+		powerOffDelay:   350 * time.Millisecond,
+		notifyCh:        make(chan struct{}),
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("POST /api/v1/system/poweroff", s.handlePowerOff)
 	mux.HandleFunc("GET /api/v1/tiles/{source}/{z}/{x}/{y}", s.handleTile)
 	mux.HandleFunc("GET /api/v1/stream", s.handleStream)
 	mux.HandleFunc("POST /api/v1/dev/sim-fix", s.handleSimFix)
@@ -227,12 +237,38 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Version:     s.version,
 		GPSMode:     s.gps.Mode(),
 		Offline:     s.tiles.Offline(),
+		CanPowerOff: s.canPowerOffFn(),
 		CachedTiles: count,
 		TileSource:  s.effectiveTileSourceInfo(r.Context(), s.defaultSource),
 		TileSources: sourceInfos,
 		Thermal:     system.ReadThermal(""),
 		Fix:         s.gps.Latest(),
 	})
+}
+
+func (s *Server) handlePowerOff(w http.ResponseWriter, _ *http.Request) {
+	if !s.canPowerOffFn() {
+		http.Error(w, "system poweroff is disabled outside Raspberry Pi hardware", http.StatusForbidden)
+		return
+	}
+	if err := s.powerOffCheckFn(); err != nil {
+		s.logger.Warn("poweroff permission check failed", "err", err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	s.logger.Info("host poweroff requested via UI")
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "shutting_down"})
+
+	delay := s.powerOffDelay
+	go func() {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		if err := s.powerOffFn(); err != nil {
+			s.logger.Error("host poweroff command failed", "err", err)
+		}
+	}()
 }
 
 func (s *Server) effectiveTileSourceInfo(ctx context.Context, src tiles.Source) TileSourceInfo {

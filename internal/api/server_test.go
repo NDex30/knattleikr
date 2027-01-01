@@ -277,3 +277,63 @@ func TestHealthSimFixCourseSelectionAndWebSocketStream(t *testing.T) {
 		t.Fatalf("expected offline TileSource.MaxZoom capped at 17, got %d", offlineHealth.TileSource.MaxZoom)
 	}
 }
+
+func TestPowerOffRejectedInSimModeAndEnforcesPermissionCheck(t *testing.T) {
+	dir := t.TempDir()
+	tileProxy, err := tiles.NewProxy(filepath.Join(dir, "tiles.db"), tiles.DefaultSources(), true)
+	if err != nil {
+		t.Fatalf("NewProxy: %v", err)
+	}
+	defer tileProxy.Close()
+
+	sim := gps.NewSimProvider(30.2896, -97.7756)
+	apiSrv := NewServer(sim, tileProxy, nil, nil, golf.NewSession(), "esri", nil, nil)
+	ts := httptest.NewServer(apiSrv)
+	defer ts.Close()
+
+	// Sim mode must never allow poweroff.
+	resp, err := http.Post(ts.URL+"/api/v1/system/poweroff", "application/json", nil)
+	if err != nil {
+		t.Fatalf("poweroff POST (sim): %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 in sim mode, got %d", resp.StatusCode)
+	}
+
+	// Simulate Pi hardware: missing sudoers permission must fail loud with 500.
+	apiSrv.canPowerOffFn = func() bool { return true }
+	apiSrv.powerOffDelay = 0
+	apiSrv.powerOffCheckFn = func() error { return context.DeadlineExceeded }
+	called := make(chan struct{}, 1)
+	apiSrv.powerOffFn = func() error {
+		called <- struct{}{}
+		return nil
+	}
+
+	respFail, err := http.Post(ts.URL+"/api/v1/system/poweroff", "application/json", nil)
+	if err != nil {
+		t.Fatalf("poweroff POST (unpermitted): %v", err)
+	}
+	respFail.Body.Close()
+	if respFail.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when sudoers check fails, got %d", respFail.StatusCode)
+	}
+
+	// Permitted poweroff returns 202 Accepted and executes powerOffFn asynchronously.
+	apiSrv.powerOffCheckFn = func() error { return nil }
+	respOK, err := http.Post(ts.URL+"/api/v1/system/poweroff", "application/json", nil)
+	if err != nil {
+		t.Fatalf("poweroff POST (ok): %v", err)
+	}
+	respOK.Body.Close()
+	if respOK.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted, got %d", respOK.StatusCode)
+	}
+
+	select {
+	case <-called:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected powerOffFn to be invoked after 202 Accepted")
+	}
+}

@@ -78,6 +78,7 @@ interface HealthResponse {
   version?: string;
   gpsMode: string;
   offline: boolean;
+  canPowerOff?: boolean;
   cachedTiles: number;
   tileSource: TileSourceInfo;
   tileSources: TileSourceInfo[];
@@ -243,6 +244,10 @@ const nearbyCoursesList = document.getElementById("nearby-courses-list")!;
 const inputCourseQuery = document.getElementById("input-course-query") as HTMLInputElement;
 const btnSearchOsm = document.getElementById("btn-search-osm")!;
 const osmStatusEl = document.getElementById("osm-status")!;
+const systemSectionEl = document.getElementById("system-section")!;
+const btnPowerOff = document.getElementById("btn-poweroff") as HTMLButtonElement;
+const powerOffStatusEl = document.getElementById("poweroff-status")!;
+const powerOffOverlayEl = document.getElementById("poweroff-overlay")!;
 
 let map: maplibregl.Map;
 let mapLoaded = false;
@@ -250,6 +255,9 @@ let followCart = true;
 let simMoveEnabled = false;
 let isSimMode = false;
 let isOffline = false;
+let canPowerOff = false;
+let powerOffArmed = false;
+let powerOffArmTimer: number | null = null;
 let hasCenteredOnce = false;
 
 let availableTileSources: TileSourceInfo[] = [DEFAULT_TILE_SOURCE];
@@ -363,6 +371,7 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
     map.addSource("active-green", { type: "geojson", data: emptyFC() });
     map.addSource("hole-tee-point", { type: "geojson", data: emptyFC() });
     map.addSource("green-fmb-points", { type: "geojson", data: emptyFC() });
+    map.addSource("cart-to-green", { type: "geojson", data: emptyFC() });
     map.addSource("measure-lines", { type: "geojson", data: emptyFC() });
     map.addSource("cart-position", { type: "geojson", data: emptyFC() });
 
@@ -423,8 +432,8 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
       type: "line",
       source: "hole-centerline",
       paint: {
-        "line-color": "rgba(255, 255, 255, 0.7)",
-        "line-width": 2,
+        "line-color": "rgba(255, 255, 255, 0.45)",
+        "line-width": 1.8,
         "line-dasharray": [3, 3],
       },
     });
@@ -475,6 +484,18 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
     });
 
     map.addLayer({
+      id: "cart-to-green-line",
+      type: "line",
+      source: "cart-to-green",
+      paint: {
+        "line-color": "#38bdf8",
+        "line-width": 2.8,
+        "line-opacity": 0.9,
+        "line-dasharray": [4, 2.5],
+      },
+    });
+
+    map.addLayer({
       id: "measure-segment-cart",
       type: "line",
       source: "measure-lines",
@@ -515,6 +536,7 @@ function initMap(tileSource: TileSourceInfo, initialCenter: [number, number]) {
     if (activeCourse) renderCourseOverlays();
     if (latestFix) updateCartMarker(latestFix);
     if (latestPlay) renderActiveHoleOverlays(latestPlay);
+    updateCartToGreenLine();
   });
 
   map.on("dragstart", () => {
@@ -787,6 +809,7 @@ function ensurePinMarker(pos: LatLon) {
       renderMeasureOverlay(true, true);
     } else {
       updateGreenFMBOverlay(getMapGreenYardage(), true);
+      updateCartToGreenLine();
     }
   };
 
@@ -1008,10 +1031,12 @@ function renderActiveHoleOverlays(play: PlayState | null) {
     clearArcLabels();
     clearFMBLabels();
     renderedHoleKey = null;
+    updateCartToGreenLine();
     return;
   }
 
   updateGreenFMBOverlay(getMapGreenYardage());
+  updateCartToGreenLine();
 
   const hole = getActiveHole();
   if (!hole) return;
@@ -1132,6 +1157,7 @@ function clearMeasureOverlay(resetCustomPin = false) {
     const cartYds = getCartGreenYardage();
     if (cartYds) updateHudYardages(cartYds);
     updateGreenFMBOverlay(getMapGreenYardage());
+    updateCartToGreenLine();
   }
 }
 
@@ -1182,6 +1208,7 @@ function renderMeasureOverlay(fromAimDrag = false, fromPinDrag = false) {
   if (!mapLoaded || !measurePin) return;
   const src = map.getSource("measure-lines") as maplibregl.GeoJSONSource | undefined;
   if (!src) return;
+  updateCartToGreenLine();
 
   if (!fromAimDrag) {
     ensureAimMarker(measurePin);
@@ -1290,9 +1317,47 @@ function frameActiveHole(rotateTeeToGreen = true) {
 
   map.fitBounds(bounds, {
     bearing,
-    padding: { top: 95, bottom: 95, left: 110, right: 100 },
+    padding: { top: 80, bottom: 130, left: 110, right: 100 },
     maxZoom: 18.2,
     duration: 500,
+  });
+}
+
+function updateCartToGreenLine() {
+  if (!mapLoaded) return;
+  const src = map.getSource("cart-to-green") as maplibregl.GeoJSONSource | undefined;
+  if (!src) return;
+
+  // Hide the direct sightline while a 2-leg tap-to-measure layup pin is active or without GPS/course.
+  if (measurePin || !hasGPSFix() || !latestPlay) {
+    src.setData(emptyFC());
+    return;
+  }
+
+  const hole = getActiveHole();
+  const target = getCustomPin() ?? hole?.green.center ?? latestPlay.yardage.centerPoint;
+  const cartPos: LatLon = { lat: latestFix!.lat, lon: latestFix!.lon };
+  const distYds = distanceYards(cartPos, target);
+  if (!Number.isFinite(distYds) || distYds > 750 || distYds < 3) {
+    src.setData(emptyFC());
+    return;
+  }
+
+  src.setData({
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        geometry: {
+          type: "LineString",
+          coordinates: [
+            [cartPos.lon, cartPos.lat],
+            [target.lon, target.lat],
+          ],
+        },
+        properties: {},
+      },
+    ],
   });
 }
 
@@ -1446,6 +1511,7 @@ async function handleTelemetry(msg: StreamMessage) {
   }
 
   updateCartMarker(msg.fix);
+  updateCartToGreenLine();
   if (measurePin) renderMeasureOverlay();
 
   const moved = !prevFix || prevFix.lat !== msg.fix.lat || prevFix.lon !== msg.fix.lon;
@@ -1944,8 +2010,21 @@ btnHoleNext.addEventListener("click", () => stepHole(1));
 btnHolePicker.addEventListener("click", openHolePicker);
 btnCloseHoleModal.addEventListener("click", () => holeModal.classList.add("hidden"));
 
+function resetPowerOffButton() {
+  powerOffArmed = false;
+  if (powerOffArmTimer !== null) {
+    window.clearTimeout(powerOffArmTimer);
+    powerOffArmTimer = null;
+  }
+  btnPowerOff.disabled = false;
+  btnPowerOff.classList.remove("confirming");
+  btnPowerOff.textContent = "Shut Down Raspberry Pi";
+}
+
 const closeCoursesModal = () => {
   coursesModal.classList.add("hidden");
+  resetPowerOffButton();
+  powerOffStatusEl.classList.add("hidden");
   searchAbortController?.abort();
   if (searchDebounceTimer !== null) {
     window.clearTimeout(searchDebounceTimer);
@@ -1956,12 +2035,50 @@ const closeCoursesModal = () => {
 
 const openCoursesModal = () => {
   renderTileSourcePills();
+  systemSectionEl.classList.toggle("hidden", !canPowerOff);
+  resetPowerOffButton();
+  powerOffStatusEl.classList.add("hidden");
   coursesModal.classList.remove("hidden");
   void refreshSavedCourses();
   if (!isOffline && cachedNearbyCandidates.length === 0 && inputCourseQuery.value.trim() === "") {
     void searchNearbyOSM();
   }
 };
+
+btnPowerOff.addEventListener("click", async () => {
+  if (!canPowerOff) return;
+  if (!powerOffArmed) {
+    powerOffArmed = true;
+    btnPowerOff.classList.add("confirming");
+    btnPowerOff.textContent = "Tap Again to Confirm Shutdown";
+    powerOffStatusEl.classList.add("hidden");
+    powerOffArmTimer = window.setTimeout(resetPowerOffButton, 5000);
+    return;
+  }
+
+  if (powerOffArmTimer !== null) {
+    window.clearTimeout(powerOffArmTimer);
+    powerOffArmTimer = null;
+  }
+  btnPowerOff.disabled = true;
+  btnPowerOff.textContent = "Shutting Down…";
+  try {
+    const resp = await fetch("/api/v1/system/poweroff", { method: "POST" });
+    if (!resp.ok) {
+      const errText = (await resp.text()).trim() || `HTTP ${resp.status}`;
+      resetPowerOffButton();
+      powerOffStatusEl.textContent = `Shutdown failed: ${errText}`;
+      powerOffStatusEl.classList.remove("hidden");
+      return;
+    }
+    closeCoursesModal();
+    powerOffOverlayEl.classList.remove("hidden");
+  } catch (err) {
+    resetPowerOffButton();
+    powerOffStatusEl.textContent = `Shutdown failed: ${String(err)}`;
+    powerOffStatusEl.classList.remove("hidden");
+  }
+});
 async function openCartMode() {
   cartUI.setOpen(true);
   if (latestCart) cartUI.render(latestCart);
@@ -2060,6 +2177,7 @@ async function pollHealth() {
   const data = await fetchHealth();
   if (!data) return;
   tileStatusEl.textContent = `Cached: ${data.cachedTiles}`;
+  canPowerOff = Boolean(data.canPowerOff);
   if (data.tileSources?.length) {
     availableTileSources = data.tileSources;
   }
@@ -2095,6 +2213,7 @@ async function bootstrap() {
         : [-97.7756, 30.2896];
   if (health) {
     tileStatusEl.textContent = `Cached: ${health.cachedTiles}`;
+    canPowerOff = Boolean(health.canPowerOff);
     if (health.version) loadedVersion = health.version;
   }
   activeCourse = existingCourse;

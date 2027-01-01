@@ -55,6 +55,13 @@ fi
 chown knattleikr:knattleikr /var/lib/knattleikr
 chown -R knattleikr:knattleikr /var/lib/knattleikr/mbtiles /var/lib/knattleikr/bin
 
+echo "==> Allowing knattleikr user to run clean host poweroff from the web UI..."
+cat >/etc/sudoers.d/knattleikr-poweroff <<'EOF'
+knattleikr ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff
+EOF
+chmod 0440 /etc/sudoers.d/knattleikr-poweroff
+visudo -cf /etc/sudoers.d/knattleikr-poweroff
+
 echo "==> Installing kiosk launcher and OTA updater helper into /usr/local/bin/..."
 install -m 0755 "$SCRIPT_DIR/kiosk-launch.sh" /usr/local/bin/knattleikr-kiosk-launch
 install -m 0755 "$SCRIPT_DIR/update.sh" /usr/local/bin/knattleikr-update
